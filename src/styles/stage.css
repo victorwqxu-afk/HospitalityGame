@@ -408,6 +408,24 @@
   animation: roomLightPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes newlyBuiltPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 6px rgba(56, 189, 248, 0.48);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 11px rgba(245, 158, 11, 0.65);
+    filter: brightness(1.1);
+  }
+}
+
+.room-window.newly-built {
+  background: linear-gradient(180deg, #bae6fd 0%, #38bdf8 100%);
+  border-color: #0284c7;
+  animation: newlyBuiltPulse 1.8s ease-in-out infinite;
+}
+
 .room-window.offline {
   background: repeating-linear-gradient(
     -45deg,

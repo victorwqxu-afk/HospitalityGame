@@ -217,6 +217,9 @@ export function HotelStage({
             <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
               {renoTag && <span className={`roof-sign ${renoLv >= 3 ? 'gold' : ''}`}>{renoTag}</span>}
               {hasMiniapp && <span className="roof-sign">直订</span>}
+              {mode === 'audit' && audit && totalRooms > audit.totalRooms && (
+                <span className="roof-sign">+{totalRooms - audit.totalRooms}新房</span>
+              )}
               {hasVipLounge && <span className="roof-lounge-lights">🍸✦</span>}
             </div>
 
@@ -243,7 +246,7 @@ export function HotelStage({
                 }}
               >
                 {mode === 'audit' && audit
-                  ? `入住 ${audit.roomsSold}/${totalRooms} (${Math.round(audit.occ * 100)}%)`
+                  ? `入住 ${audit.roomsSold}/${audit.totalRooms} (${Math.round(audit.occ * 100)}%)`
                   : `预计 ${totalTargetLit}/${availableRooms} 间`}
               </span>
             )}
@@ -257,9 +260,11 @@ export function HotelStage({
           >
             <div className={`rooms-grid ${roomsGridDensity}`} aria-label="客房入住可视化网格">
               {Array.from({ length: totalRooms }, (_, idx) => {
-                const isOffline = idx >= availableRooms;
+                const isNewlyBuilt =
+                  mode === 'audit' && audit != null && idx >= audit.totalRooms;
+                const isOffline = !isNewlyBuilt && idx >= availableRooms;
                 let litClass = '';
-                if (!isOffline && idx < visibleLitCap) {
+                if (!isNewlyBuilt && !isOffline && idx < visibleLitCap) {
                   if (idx < groupCount) litClass = 'lit-group';
                   else if (idx < groupCount + otaCount) litClass = 'lit-ota';
                   else litClass = 'lit-member';
@@ -272,10 +277,14 @@ export function HotelStage({
                 return (
                   <div
                     key={idx}
-                    className={`room-window ${litClass} ${isOffline ? 'offline' : ''} ${
-                      hasMattress ? 'has-mattress' : ''
-                    } ${justLit ? 'just-lit' : ''}`}
-                    title={`房号 ${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}`}
+                    className={`room-window ${litClass} ${isNewlyBuilt ? 'newly-built' : ''} ${
+                      isOffline ? 'offline' : ''
+                    } ${hasMattress ? 'has-mattress' : ''} ${justLit ? 'just-lit' : ''}`}
+                    title={
+                      isNewlyBuilt
+                        ? `房号 ${Math.floor(idx / 5) + 1}0${(idx % 5) + 1} · 新扩建客房，明日投入营业`
+                        : `房号 ${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}`
+                    }
                   />
                 );
               })}

@@ -15,3 +15,13 @@
   - P2：新手 3 步速览弹窗、局内经营战报与里程碑抽屉、昼夜阶段天空变幻与点按查房气泡、收支对比彩条。
   - P3：极端边界与 1,500 局蒙特卡洛平衡验证、浏览器手机+桌面端双分辨率实机 QA。
   - 上线：`.github/workflows/deploy.yml` 自动化构建并部署 GitHub Pages，输出在线试玩链接。
+
+---
+
+## 第 1 轮（P0 · 17:04 UTC）：核心闭环稳定性、新房渲染修复与存档自愈
+- **修改内容**：
+  1. 修复夜审购买「加盖客房」后新增房间错误显示停售红条纹的 Bug：在 `HotelStage.tsx` 与 `stage.css` 中区分 `isNewlyBuilt` 状态，新增客房亮起浅蓝微脉冲动画并显示 `+N新房` 徽标。
+  2. 在 `mockAdapter.ts` 新增并导出 `sanitizeSavedRun()`：拦截 `NaN`/非法 `day`/残缺 `schedule` 损坏存档；自动修复缺失 `currentEvent` 或 `lastAudit` 导致的阶段软锁，钳制决策边界。
+  3. 在 `economy.ts` 为房间总数、口碑、回头客池、参考价、决策输入加入全面防 `NaN` 守卫，确保 `availableRooms = 0` 等极端情况仍正常结算。
+  4. 清理最后 4 处残余术语/英文（`index.html` 元描述、`calendar.ts` 团单说明、`EventPhase.tsx` 天数徽标、`TitleScreen.tsx` 最佳战绩）。
+- **验证结果**：`npm test` 7/7 通过（含 `sanitizeSavedRun` 与 0 可售房防 `NaN` 单测），`npm run build` 无错通过。

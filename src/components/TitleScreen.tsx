@@ -164,7 +164,7 @@ export function TitleScreen({
         <section className="glass-card">
           <div className="card-row-between" style={{ marginBottom: '6px' }}>
             <span className="kicker">历史战绩</span>
-            <span className="pill lime">TOP 3</span>
+            <span className="pill lime">最佳战绩</span>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
             {records.slice(0, 3).map((rec, idx) => (

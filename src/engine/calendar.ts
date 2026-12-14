@@ -170,7 +170,7 @@ export function generate30DaySchedule(seed: number): {
         description: clientPick.item.description,
         rooms: roomsPick.value,
         pricePerRoom,
-        discountNote: '0% 佣金直签包房 · 锁定房量不可退改',
+        discountNote: '免抽成直签包房 · 锁定房量不可退改',
       };
     }
 

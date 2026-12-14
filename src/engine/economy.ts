@@ -263,16 +263,20 @@ export function estimateDecisionPreview(
   state: GameState,
   decision: DailyDecision,
 ): DecisionForecastPreview {
-  const daySchedule = state.schedule[state.day - 1];
+  const safeDay = clamp(Math.round(Number.isFinite(state.day) ? state.day : 1), 1, state.schedule.length);
+  const daySchedule = state.schedule[safeDay - 1];
   const condition = MARKET_CONDITIONS[daySchedule.conditionId];
   const upg = getUpgradeBonuses(state.ownedUpgrades);
   const exp = getExpansionBonuses(state);
   const buff = getBuffSummary(state.activeBuffs);
-  const totalRooms = getTotalRooms(state);
+  const totalRooms = Math.max(1, getTotalRooms(state));
+  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : 3.3;
+  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
 
-  const marketFairPrice = getMarketFairPrice(state, daySchedule);
+  const marketFairPrice = Math.max(1, getMarketFairPrice(state, daySchedule));
   const adrCeiling = getEffectiveAdrCeiling(state, daySchedule);
-  const effectiveAdr = clamp(decision.adr, MIN_ADR, adrCeiling);
+  const rawAdr = Number.isFinite(decision.adr) ? decision.adr : marketFairPrice;
+  const effectiveAdr = clamp(rawAdr, MIN_ADR, adrCeiling);
   const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
 
   const groupRooms =
@@ -280,10 +284,11 @@ export function estimateDecisionPreview(
       ? Math.min(availableRooms, daySchedule.groupOffer.rooms)
       : 0;
   const remAfterGroup = Math.max(0, availableRooms - groupRooms);
-  const otaCap = clamp(decision.otaQuota, 0, remAfterGroup);
+  const rawQuota = Number.isFinite(decision.otaQuota) ? decision.otaQuota : remAfterGroup;
+  const otaCap = clamp(rawQuota, 0, remAfterGroup);
   const reservedForMembers = Math.max(0, remAfterGroup - otaCap);
 
-  const baseDemand = calculateBaseDemand(state.rating);
+  const baseDemand = calculateBaseDemand(safeRating);
   const eOta = calculateElasticity(effectiveAdr, marketFairPrice, condition, false);
   const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
 
@@ -291,14 +296,14 @@ export function estimateDecisionPreview(
     totalRooms * baseDemand * condition.demandMult * buff.demandMult * buff.otaTrafficMult * eOta,
   );
   const estMemberDemand = Math.round(
-    state.memberPool *
+    safeMemberPool *
       (0.55 + 0.32 * condition.demandMult) *
       buff.demandMult *
       buff.memberDemandMult *
       eMember,
   );
 
-  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, state.rating);
+  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, safeRating);
 
   const calcNetForFactor = (factor: number) => {
     const otaDemandVar = Math.max(0, Math.round(estOtaDemand * factor));
@@ -381,17 +386,19 @@ export function simulateDaySettlement(
   nextMemberPool: number;
   nextCash: number;
 } {
-  const daySchedule = state.schedule[state.day - 1];
+  const safeDay = clamp(Math.round(Number.isFinite(state.day) ? state.day : 1), 1, state.schedule.length);
+  const daySchedule = state.schedule[safeDay - 1];
   const condition = MARKET_CONDITIONS[daySchedule.conditionId];
   const upg = getUpgradeBonuses(state.ownedUpgrades);
   const exp = getExpansionBonuses(state);
   const buff = getBuffSummary(state.activeBuffs);
-  const totalRooms = getTotalRooms(state);
+  const totalRooms = Math.max(1, getTotalRooms(state));
   const maxMemberPool = getMaxMemberPool(state);
 
-  const marketFairPrice = getMarketFairPrice(state, daySchedule);
+  const marketFairPrice = Math.max(1, getMarketFairPrice(state, daySchedule));
   const adrCeiling = getEffectiveAdrCeiling(state, daySchedule);
-  const effectiveAdr = clamp(decision.adr, MIN_ADR, adrCeiling);
+  const rawAdr = Number.isFinite(decision.adr) ? decision.adr : marketFairPrice;
+  const effectiveAdr = clamp(rawAdr, MIN_ADR, adrCeiling);
 
   const baseAvailable = Math.max(
     0,
@@ -410,15 +417,18 @@ export function simulateDaySettlement(
   const groupRevenue = groupSold > 0 && groupOffer ? groupSold * groupOffer.pricePerRoom : 0;
 
   const remAfterGroup = Math.max(0, availableRooms - groupSold);
-  const effectiveOtaQuota = clamp(decision.otaQuota, 0, remAfterGroup);
+  const rawQuota = Number.isFinite(decision.otaQuota) ? decision.otaQuota : remAfterGroup;
+  const effectiveOtaQuota = clamp(rawQuota, 0, remAfterGroup);
 
-  const baseDemand = calculateBaseDemand(state.rating);
+  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : 3.3;
+  const baseDemand = calculateBaseDemand(safeRating);
   const eOta = calculateElasticity(effectiveAdr, marketFairPrice, condition, false);
   const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
 
   const totalDemandMult = buff.demandMult * eventEffects.demandMultToday;
   const totalOtaTrafficMult = buff.otaTrafficMult * eventEffects.otaTrafficMultToday;
 
+  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
   const otaDemand = Math.max(
     0,
     Math.round(totalRooms * baseDemand * condition.demandMult * totalDemandMult * totalOtaTrafficMult * eOta),
@@ -426,7 +436,7 @@ export function simulateDaySettlement(
   const memberDemand = Math.max(
     0,
     Math.round(
-      state.memberPool *
+      safeMemberPool *
         (0.55 + 0.32 * condition.demandMult) *
         totalDemandMult *
         buff.memberDemandMult *
@@ -456,7 +466,7 @@ export function simulateDaySettlement(
   const commissionSavedByMembers = Math.round(memberRevenue * effectiveCommRate);
 
   const restaurantProfit = Math.round(roomsSold * exp.restaurantProfitPerRoom);
-  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, state.rating);
+  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, safeRating);
 
   const effectiveVcPerRoom = Math.max(
     MIN_VC_PER_ROOM,
@@ -472,13 +482,15 @@ export function simulateDaySettlement(
     revenue - commission + restaurantProfit + branchProfit - vc - fc,
   );
   const netCashChange = Math.round(operatingProfit + eventEffects.eventCashDelta - loanRepaidAmount);
-  const nextCash = Math.round(state.cash + netCashChange);
+  const baseCash = Number.isFinite(state.cash) ? state.cash : 0;
+  const nextCash = Math.round(baseCash + netCashChange);
   const revPAR = Math.round(revenue / totalRooms);
 
   const ratingBreakdown: RatingReason[] = [];
+  const safeFairAnchor = Number.isFinite(state.fairPrice) ? state.fairPrice : 300;
   let nextFairPrice = Math.max(
     MIN_FAIR_PRICE_ANCHOR,
-    state.fairPrice + eventEffects.fairPricePermanentDelta,
+    safeFairAnchor + eventEffects.fairPricePermanentDelta,
   );
 
   const effectiveGouge = condition.gougeThreshold + exp.gougeBonus;
@@ -524,9 +536,9 @@ export function simulateDaySettlement(
   }
 
   let rawRatingDelta = ratingBreakdown.reduce((acc, item) => acc + item.delta, 0);
-  if (rawRatingDelta > 0 && state.rating >= 4.2) {
+  if (rawRatingDelta > 0 && safeRating >= 4.2) {
     rawRatingDelta = Math.round(rawRatingDelta * 0.35 * 100) / 100;
-  } else if (rawRatingDelta > 0 && state.rating >= 3.9) {
+  } else if (rawRatingDelta > 0 && safeRating >= 3.9) {
     rawRatingDelta = Math.round(rawRatingDelta * 0.6 * 100) / 100;
   }
   const otaShare = roomsSold > 0 ? otaSold / roomsSold : 0;
@@ -538,8 +550,8 @@ export function simulateDaySettlement(
     }
   }
 
-  const nextRating = roundRating(state.rating + rawRatingDelta);
-  const actualRatingDelta = Math.round((nextRating - state.rating) * 100) / 100;
+  const nextRating = roundRating(safeRating + rawRatingDelta);
+  const actualRatingDelta = Math.round((nextRating - safeRating) * 100) / 100;
 
   let memberPoolDelta = eventEffects.memberPoolDelta;
   if (otaSold > 0 && nextRating >= 3.7) {
@@ -552,8 +564,8 @@ export function simulateDaySettlement(
     memberPoolDelta -= 0.6;
   }
   const nextMemberPool =
-    Math.round(clamp(state.memberPool + memberPoolDelta, 1.0, maxMemberPool) * 10) / 10;
-  const actualMemberDelta = Math.round((nextMemberPool - state.memberPool) * 10) / 10;
+    Math.round(clamp(safeMemberPool + memberPoolDelta, 1.0, maxMemberPool) * 10) / 10;
+  const actualMemberDelta = Math.round((nextMemberPool - safeMemberPool) * 10) / 10;
 
   let coachingTip: string | undefined;
   if (memberTurnedAway >= 2 && otaSold >= 4) {

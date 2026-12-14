@@ -7,7 +7,11 @@ import {
   REVIVAL_CASH_AMOUNT,
   TOTAL_ROOMS,
 } from '../constants';
-import { getMarketFairPrice, simulateDaySettlement } from '../economy';
+import {
+  estimateDecisionPreview,
+  getMarketFairPrice,
+  simulateDaySettlement,
+} from '../economy';
 import {
   getHotelAssetValuation,
   getNextExpansionOffer,
@@ -15,6 +19,7 @@ import {
 } from '../expansions';
 import { createInitialGameState, gameReducer } from '../gameReducer';
 import { buildFinalReport } from '../grading';
+import { sanitizeSavedRun } from '../../platform/mockAdapter';
 
 describe('Hospitality Economy & State Machine', () => {
   it('computes exact Revenue, OTA Commission, VC, FC, Profit, and RevPAR math', () => {
@@ -219,5 +224,64 @@ describe('Hospitality Economy & State Machine', () => {
     expect(report.totalRooms).toBe(getTotalRooms(expanded));
     expect(report.branchCount).toBe(1);
     expect(report.restaurantLevel).toBe(1);
+  });
+
+  it('sanitizes corrupted saves, recovers phase soft-locks, and prevents NaN when 0 rooms available', () => {
+    const valid = createInitialGameState(333);
+
+    expect(sanitizeSavedRun(null)).toBeNull();
+    expect(sanitizeSavedRun({ ...valid, cash: Number.NaN })).toBeNull();
+    expect(sanitizeSavedRun({ ...valid, day: 0 })).toBeNull();
+    expect(sanitizeSavedRun({ ...valid, schedule: [] })).toBeNull();
+
+    // Missing currentEvent in event phase recovers cleanly to decision phase
+    const brokenEventSave = {
+      ...valid,
+      phase: 'event',
+      currentEvent: null,
+      extraRooms: undefined,
+      currentDecision: { adr: Number.NaN, otaQuota: 999, acceptGroup: false },
+    };
+    const recoveredEvent = sanitizeSavedRun(brokenEventSave);
+    expect(recoveredEvent).not.toBeNull();
+    expect(recoveredEvent!.phase).toBe('decision');
+    expect(recoveredEvent!.extraRooms).toBe(0);
+    expect(Number.isFinite(recoveredEvent!.currentDecision.adr)).toBe(true);
+    expect(recoveredEvent!.currentDecision.otaQuota).toBe(30);
+
+    // Missing lastAudit in audit phase recovers cleanly to morning phase
+    const brokenAudit = sanitizeSavedRun({ ...valid, phase: 'audit', lastAudit: null });
+    expect(brokenAudit?.phase).toBe('morning');
+
+    // 0 available rooms + non-finite decision values produce zero NaNs
+    const zeroRoomsState = {
+      ...valid,
+      activeBuffs: [
+        {
+          id: 'full_closure',
+          label: '停业整顿',
+          description: '全店客房维修',
+          remainingDays: 2,
+          unavailableRooms: 60,
+        },
+      ],
+    };
+    const preview = estimateDecisionPreview(zeroRoomsState, {
+      adr: Number.NaN,
+      otaQuota: Number.NaN,
+      acceptGroup: true,
+    });
+    expect(preview.availableRooms).toBe(0);
+    expect(Number.isFinite(preview.estProfitLow)).toBe(true);
+    expect(Number.isFinite(preview.estOccHigh)).toBe(true);
+
+    const { audit, nextCash } = simulateDaySettlement(zeroRoomsState, {
+      adr: Number.NaN,
+      otaQuota: Number.NaN,
+      acceptGroup: false,
+    });
+    expect(audit.roomsSold).toBe(0);
+    expect(Number.isFinite(audit.operatingProfit)).toBe(true);
+    expect(Number.isFinite(nextCash)).toBe(true);
   });
 });

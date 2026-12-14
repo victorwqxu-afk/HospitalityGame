@@ -23,7 +23,7 @@ export function EventPhase({ day, event, adBusy, onSelectChoice }: EventPhasePro
         <div className="card-row-between" style={{ marginBottom: '6px' }}>
           <span className={`pill ${cat.className}`}>{cat.label}</span>
           <span className="tabular" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-            DAY {day}
+            第 {day} 天
           </span>
         </div>
 

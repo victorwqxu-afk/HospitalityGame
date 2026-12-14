@@ -16,22 +16,104 @@ export function saveLocalRun(state: GameState): void {
   }
 }
 
+export function sanitizeSavedRun(raw: unknown): GameState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<GameState>;
+
+  if (
+    !Number.isInteger(parsed.day) ||
+    (parsed.day as number) < 1 ||
+    (parsed.day as number) > 30 ||
+    !Array.isArray(parsed.schedule) ||
+    parsed.schedule.length !== 30
+  ) {
+    return null;
+  }
+
+  if (
+    !Number.isFinite(parsed.cash) ||
+    !Number.isFinite(parsed.rating) ||
+    !Number.isFinite(parsed.fairPrice) ||
+    !Number.isFinite(parsed.memberPool)
+  ) {
+    return null;
+  }
+
+  const extraRooms =
+    typeof parsed.extraRooms === 'number' && Number.isFinite(parsed.extraRooms)
+      ? Math.max(0, Math.min(15, Math.round(parsed.extraRooms)))
+      : 0;
+  const renovationLevel =
+    typeof parsed.renovationLevel === 'number' && Number.isFinite(parsed.renovationLevel)
+      ? Math.max(0, Math.min(3, Math.round(parsed.renovationLevel)))
+      : 0;
+  const restaurantLevel =
+    typeof parsed.restaurantLevel === 'number' && Number.isFinite(parsed.restaurantLevel)
+      ? Math.max(0, Math.min(2, Math.round(parsed.restaurantLevel)))
+      : 0;
+  const branchCount =
+    typeof parsed.branchCount === 'number' && Number.isFinite(parsed.branchCount)
+      ? Math.max(0, Math.min(2, Math.round(parsed.branchCount)))
+      : 0;
+
+  let phase = parsed.phase ?? 'morning';
+  if (phase === 'event' && !parsed.currentEvent) {
+    phase = 'decision';
+  } else if (phase === 'audit' && !parsed.lastAudit) {
+    phase = 'morning';
+  }
+
+  const maxRooms = 30 + extraRooms;
+  const rawDecision = parsed.currentDecision;
+  const adr =
+    rawDecision && typeof rawDecision.adr === 'number' && Number.isFinite(rawDecision.adr)
+      ? Math.max(120, Math.min(900, Math.round(rawDecision.adr)))
+      : 300;
+  const otaQuota =
+    rawDecision &&
+    typeof rawDecision.otaQuota === 'number' &&
+    Number.isFinite(rawDecision.otaQuota)
+      ? Math.max(0, Math.min(maxRooms, Math.round(rawDecision.otaQuota)))
+      : maxRooms;
+  const acceptGroup = Boolean(rawDecision?.acceptGroup);
+
+  return {
+    ...(parsed as GameState),
+    phase,
+    rating: Math.max(1.0, Math.min(5.0, parsed.rating as number)),
+    fairPrice: Math.max(180, parsed.fairPrice as number),
+    memberPool: Math.max(1.0, parsed.memberPool as number),
+    extraRooms,
+    renovationLevel,
+    restaurantLevel,
+    branchCount,
+    ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+    activeBuffs: Array.isArray(parsed.activeBuffs) ? parsed.activeBuffs : [],
+    usedEventIds: Array.isArray(parsed.usedEventIds) ? parsed.usedEventIds : [],
+    history: Array.isArray(parsed.history) ? parsed.history : [],
+    totalCommissionPaid:
+      typeof parsed.totalCommissionPaid === 'number' && Number.isFinite(parsed.totalCommissionPaid)
+        ? parsed.totalCommissionPaid
+        : 0,
+    totalCommissionSaved:
+      typeof parsed.totalCommissionSaved === 'number' &&
+      Number.isFinite(parsed.totalCommissionSaved)
+        ? parsed.totalCommissionSaved
+        : 0,
+    currentDecision: {
+      adr,
+      otaQuota,
+      acceptGroup,
+    },
+  };
+}
+
 export function loadLocalRun(): GameState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(RUN_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || typeof parsed.day !== 'number' || !Array.isArray(parsed.schedule)) {
-      return null;
-    }
-    return {
-      ...parsed,
-      extraRooms: parsed.extraRooms ?? 0,
-      renovationLevel: parsed.renovationLevel ?? 0,
-      restaurantLevel: parsed.restaurantLevel ?? 0,
-      branchCount: parsed.branchCount ?? 0,
-    };
+    return sanitizeSavedRun(JSON.parse(raw));
   } catch {
     return null;
   }
