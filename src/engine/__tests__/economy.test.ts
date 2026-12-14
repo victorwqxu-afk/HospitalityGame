@@ -1,9 +1,12 @@
 import { evaluateAchievements } from '../achievements';
 import { describe, expect, it } from 'vitest';
 import {
+  BRIDGE_LOAN_PRINCIPAL,
+  BRIDGE_LOAN_REPAY,
   DAY15_RENT_AMOUNT,
   INITIAL_FC_PER_DAY,
   INITIAL_VC_PER_ROOM,
+  MAX_DAYS,
   OTA_COMMISSION_RATE,
   REVIVAL_CASH_AMOUNT,
   TOTAL_ROOMS,
@@ -450,5 +453,114 @@ describe('Hospitality Economy & State Machine', () => {
 
     const masterAchs = evaluateAchievements(masterState);
     expect(masterAchs.every((a) => a.unlocked)).toBe(true);
+  });
+
+  it('handles max-scale hotel (45 rooms, Lv3 reno, Lv2 restaurant, 2 branches, 6 upgrades) cleanly', () => {
+    const maxedState = {
+      ...createInitialGameState(2028),
+      phase: 'victory' as const,
+      day: 26,
+      cash: 150000,
+      rating: 4.6,
+      memberPool: 25,
+      extraRooms: 15,
+      renovationLevel: 3,
+      restaurantLevel: 2,
+      branchCount: 2,
+      ownedUpgrades: [
+        'mattress',
+        'smart_laundry',
+        'lobby_coffee',
+        'soundproofing',
+        'vip_lounge',
+        'direct_miniapp',
+      ] as Array<
+        'mattress' | 'smart_laundry' | 'lobby_coffee' | 'soundproofing' | 'vip_lounge' | 'direct_miniapp'
+      >,
+    };
+
+    expect(getTotalRooms(maxedState)).toBe(45);
+    const { audit } = simulateDaySettlement(maxedState, {
+      adr: 520,
+      otaQuota: 20,
+      acceptGroup: false,
+      staffMode: 'premium',
+    });
+
+    expect(audit.totalRooms).toBe(45);
+    expect(audit.restaurantProfit).toBeGreaterThan(0);
+    expect(audit.branchProfit).toBeGreaterThan(0);
+    expect(Number.isFinite(audit.operatingProfit)).toBe(true);
+    expect(Number.isFinite(audit.revPAR)).toBe(true);
+
+    const history = Array.from({ length: MAX_DAYS }, (_, idx) => ({
+      ...audit,
+      day: idx + 1,
+    }));
+    const report = buildFinalReport({ ...maxedState, history });
+    expect(report.grade).toBe('S');
+    expect(report.totalRooms).toBe(45);
+    expect(report.branchCount).toBe(2);
+    expect(report.totalWealth).toBe(report.endingCash + report.assetValuation);
+    expect(Number.isFinite(report.score)).toBe(true);
+  });
+
+  it('issues bridge loan below threshold and automatically repays it on dueDay night audit', () => {
+    let s = {
+      ...createInitialGameState(606),
+      phase: 'audit',
+      day: 5,
+      cash: 4000,
+    } as ReturnType<typeof createInitialGameState>;
+
+    s = gameReducer(s, { type: 'TAKE_BRIDGE_LOAN' });
+    expect(s.cash).toBe(4000 + BRIDGE_LOAN_PRINCIPAL);
+    expect(s.bridgeLoan).not.toBeNull();
+    expect(s.bridgeLoan!.dueDay).toBe(10);
+    expect(s.bridgeLoan!.repayAmount).toBe(BRIDGE_LOAN_REPAY);
+
+    // Jump to dueDay = 10 decision phase
+    s = {
+      ...s,
+      day: 10,
+      phase: 'decision' as const,
+    };
+    s = gameReducer(s, { type: 'CONFIRM_DECISION' });
+    const choice = s.currentEvent!.choices[0];
+    s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: choice.id, usedAd: false });
+
+    expect(s.lastAudit?.loanRepaidAmount).toBe(BRIDGE_LOAN_REPAY);
+    expect(s.bridgeLoan).toBeNull();
+  });
+
+  it('completes a full 30-day state-machine run to victory with zero NaN values', () => {
+    let s = {
+      ...createInitialGameState(7777),
+      cash: 45000,
+    };
+
+    for (let d = 1; d <= MAX_DAYS; d++) {
+      s = gameReducer(s, { type: 'PROCEED_TO_DECISION' });
+      expect(s.phase).toBe('decision');
+      s = gameReducer(s, { type: 'CONFIRM_DECISION' });
+      expect(s.phase).toBe('event');
+
+      const safeChoice =
+        s.currentEvent!.choices.find((c) => !c.requiresAd) ?? s.currentEvent!.choices[0];
+      s = gameReducer(s, {
+        type: 'RESOLVE_EVENT_CHOICE',
+        choiceId: safeChoice.id,
+        usedAd: false,
+      });
+      expect(s.phase).toBe('audit');
+      expect(s.lastAudit).not.toBeNull();
+      expect(Number.isFinite(s.lastAudit!.operatingProfit)).toBe(true);
+      expect(Number.isFinite(s.cash)).toBe(true);
+
+      s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    }
+
+    expect(s.phase).toBe('victory');
+    expect(s.history).toHaveLength(MAX_DAYS);
   });
 });
