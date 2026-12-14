@@ -368,6 +368,19 @@ export function OperationsDock({
         </div>
       </div>
 
+      {state.day === 1 && (
+        <div
+          style={{
+            fontSize: '11px',
+            color: 'var(--lime-bright)',
+            textAlign: 'center',
+            fontWeight: 600,
+          }}
+        >
+          💡 小贴士：试着滑动房间价格看预计净赚变化，满意后点开店营业
+        </div>
+      )}
+
       <button
         id="confirm-decision-btn"
         type="button"

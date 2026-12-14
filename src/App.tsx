@@ -7,7 +7,9 @@ import { HotelStage, type StagePopup } from './components/HotelStage';
 import { Masthead } from './components/Masthead';
 import { MockAdModal } from './components/MockAdModal';
 import { OperationsDock } from './components/OperationsDock';
+import { hasSeenQuickGuide, QuickGuideModal } from './components/QuickGuideModal';
 import { TitleScreen } from './components/TitleScreen';
+import { TrendModal } from './components/TrendModal';
 import { estimateDecisionPreview } from './engine/economy';
 import { getNextExpansionOffer } from './engine/expansions';
 import { createTitleState, gameReducer } from './engine/gameReducer';
@@ -47,6 +49,8 @@ export function App() {
   const [savedRun, setSavedRun] = useState<GameState | null>(null);
   const [records, setRecords] = useState<HallOfFameRecord[]>([]);
   const [muted, setMutedState] = useState<boolean>(() => isMuted());
+  const [showGuideModal, setShowGuideModal] = useState(false);
+  const [showTrendModal, setShowTrendModal] = useState(false);
 
   const [isSimulating, setIsSimulating] = useState(false);
   const [simProgress, setSimProgress] = useState(0);
@@ -199,6 +203,9 @@ export function App() {
     platform.clearRun();
     playTick();
     dispatch({ type: 'START_NEW_GAME' });
+    if (!hasSeenQuickGuide()) {
+      setShowGuideModal(true);
+    }
   };
 
   const handleContinueRun = () => {
@@ -371,7 +378,19 @@ export function App() {
 
         {inActiveRun && (
           <>
-            <Masthead state={state} muted={muted} onToggleMute={handleToggleMute} />
+            <Masthead
+              state={state}
+              muted={muted}
+              onToggleMute={handleToggleMute}
+              onOpenTrend={() => {
+                playTick();
+                setShowTrendModal(true);
+              }}
+              onOpenGuide={() => {
+                playTick();
+                setShowGuideModal(true);
+              }}
+            />
             <HotelStage
               state={state}
               preview={preview}
@@ -450,6 +469,25 @@ export function App() {
             adBusy={adBusy}
             onReviveWithAd={handleReviveWithAd}
             onAcceptBankruptcy={() => dispatch({ type: 'ACCEPT_BANKRUPTCY' })}
+          />
+        )}
+
+        {showTrendModal && inActiveRun && (
+          <TrendModal
+            state={state}
+            onClose={() => {
+              playTick();
+              setShowTrendModal(false);
+            }}
+          />
+        )}
+
+        {showGuideModal && (
+          <QuickGuideModal
+            onClose={() => {
+              playTick();
+              setShowGuideModal(false);
+            }}
           />
         )}
 

@@ -6,9 +6,17 @@ interface MastheadProps {
   state: GameState;
   muted: boolean;
   onToggleMute: () => void;
+  onOpenTrend: () => void;
+  onOpenGuide: () => void;
 }
 
-export function Masthead({ state, muted, onToggleMute }: MastheadProps) {
+export function Masthead({
+  state,
+  muted,
+  onToggleMute,
+  onOpenTrend,
+  onOpenGuide,
+}: MastheadProps) {
   const schedule = state.schedule[state.day - 1];
   const cashClass = state.cash < 5000 ? 'coral' : state.cash >= 35000 ? 'lime' : '';
   const totalRooms = getTotalRooms(state);
@@ -38,6 +46,26 @@ export function Masthead({ state, muted, onToggleMute }: MastheadProps) {
           >
             {totalRooms}间{state.branchCount > 0 ? `·${state.branchCount}分店` : ''}
           </span>
+          <button
+            id="open-trend-btn"
+            type="button"
+            className="icon-btn"
+            aria-label="经营战报与里程碑"
+            title="经营战报与里程碑"
+            onClick={onOpenTrend}
+          >
+            📊
+          </button>
+          <button
+            id="open-guide-btn"
+            type="button"
+            className="icon-btn"
+            aria-label="玩法速览指南"
+            title="玩法速览指南"
+            onClick={onOpenGuide}
+          >
+            ?
+          </button>
           <button
             id="toggle-sfx-btn"
             type="button"
