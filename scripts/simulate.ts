@@ -212,7 +212,7 @@ function investForPersona(persona: Persona, state: GameState): GameState {
 }
 
 function runSingleSimulation(persona: Persona, seed: number) {
-  let state = createInitialGameState(seed);
+  let state = createInitialGameState(seed, (process.env.DIFF as 'easy' | 'normal' | 'hard') || 'normal');
 
   for (let d = 1; d <= MAX_DAYS; d++) {
     state = gameReducer(state, { type: 'PROCEED_TO_DECISION' });

@@ -177,3 +177,37 @@ export const MILESTONE_INFO = {
     hint: '第25~28天迎来全年最旺客流，提前装修扩房就能狠狠大赚一笔！',
   },
 } as const;
+
+export interface DifficultyConfig {
+  id: import('./types').Difficulty;
+  label: string;
+  icon: string;
+  startCash: number;
+  demandMult: number;
+  fcExtra: number;
+  badEventWeight: number;
+  goodEventWeight: number;
+  hint: string;
+}
+
+export const DIFFICULTIES: Record<import('./types').Difficulty, DifficultyConfig> = {
+  easy: {
+    id: 'easy', label: '轻松', icon: '🌱', startCash: 22000, demandMult: 1.05, fcExtra: -250,
+    badEventWeight: 0.7, goodEventWeight: 1.3,
+    hint: '起始资金多、客人多、麻烦事少，适合第一次上手',
+  },
+  normal: {
+    id: 'normal', label: '标准', icon: '🏨', startCash: INITIAL_CASH, demandMult: 1, fcExtra: 0,
+    badEventWeight: 1, goodEventWeight: 1,
+    hint: '原汁原味的 30 天求生',
+  },
+  hard: {
+    id: 'hard', label: '地狱', icon: '🔥', startCash: 14000, demandMult: 0.93, fcExtra: 350,
+    badEventWeight: 1.8, goodEventWeight: 0.8,
+    hint: '本钱少、每天开销更高、坏事特别多，考验极限操作',
+  },
+};
+
+export function getDifficultyConfig(d?: import('./types').Difficulty): DifficultyConfig {
+  return DIFFICULTIES[d ?? 'normal'] ?? DIFFICULTIES.normal;
+}

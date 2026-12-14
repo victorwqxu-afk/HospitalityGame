@@ -1,10 +1,11 @@
 import {
-  INITIAL_CASH,
+  DIFFICULTIES,
   INITIAL_RATING,
   MAX_DAYS,
   TOTAL_ROOMS,
 } from '../engine/constants';
-import type { HallOfFameRecord } from '../engine/types';
+import { useState } from 'react';
+import type { Difficulty, HallOfFameRecord } from '../engine/types';
 
 interface TitleScreenProps {
   hasSavedRun: boolean;
@@ -12,7 +13,7 @@ interface TitleScreenProps {
   savedCash?: number;
   records: HallOfFameRecord[];
   isTapTap: boolean;
-  onStartNew: () => void;
+  onStartNew: (difficulty: Difficulty) => void;
   onContinueRun: () => void;
   onOpenLeaderboard: () => void;
 }
@@ -29,6 +30,8 @@ export function TitleScreen({
   onContinueRun,
   onOpenLeaderboard,
 }: TitleScreenProps) {
+  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const diffCfg = DIFFICULTIES[difficulty];
   return (
     <main className="title-screen phase-enter">
       {/* Blue-and-White Hero Monogram + Live Mini Facade */}
@@ -106,7 +109,7 @@ export function TitleScreen({
         </div>
         <div className="title-kpi-box">
           <div className="hud-label">初始现金</div>
-          <div className="hud-val tabular lime">¥{INITIAL_CASH / 1000}k</div>
+          <div className="hud-val tabular lime">¥{diffCfg.startCash / 1000}k</div>
         </div>
         <div className="title-kpi-box">
           <div className="hud-label">初始口碑</div>
@@ -138,11 +141,39 @@ export function TitleScreen({
           </button>
         )}
 
+        <div style={{ display: 'flex', gap: '6px' }} role="radiogroup" aria-label="难度">
+          {(['easy', 'normal', 'hard'] as Difficulty[]).map((d) => (
+            <button
+              key={d}
+              type="button"
+              role="radio"
+              aria-checked={difficulty === d}
+              onClick={() => setDifficulty(d)}
+              style={{
+                flex: 1,
+                padding: '8px 4px',
+                borderRadius: '10px',
+                fontWeight: 800,
+                fontSize: '13px',
+                cursor: 'pointer',
+                border: difficulty === d ? '2px solid #2563eb' : '1px solid #bfdbfe',
+                background: difficulty === d ? '#2563eb' : '#ffffff',
+                color: difficulty === d ? '#ffffff' : '#0f2442',
+              }}
+            >
+              {DIFFICULTIES[d].icon} {DIFFICULTIES[d].label}
+            </button>
+          ))}
+        </div>
+        <div style={{ fontSize: '11px', color: 'var(--text-secondary)', textAlign: 'center' }}>
+          {diffCfg.hint}
+        </div>
+
         <button
           id="start-new-game-btn"
           type="button"
           className="btn-lime"
-          onClick={onStartNew}
+          onClick={() => onStartNew(difficulty)}
         >
           {hasSavedRun ? '重开新档 · 接管栖梧公馆 →' : '接管公馆 · 开始营业 →'}
         </button>

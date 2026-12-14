@@ -6,7 +6,7 @@ import {
   BRIDGE_LOAN_TERM_DAYS,
   FORECAST_RADAR_COOLDOWN_DAYS,
   FORECAST_RADAR_LOOKAHEAD_DAYS,
-  INITIAL_CASH,
+  getDifficultyConfig,
   INITIAL_FAIR_PRICE,
   INITIAL_MEMBER_POOL,
   INITIAL_RATING,
@@ -38,13 +38,14 @@ import type {
   ExpansionActionId,
   GameEvent,
   GameState,
+  Difficulty,
   MarketingActionId,
   UpgradeId,
 } from './types';
 import { MARKETING_ACTIONS, UPGRADES } from './upgrades';
 
 export type GameAction =
-  | { type: 'START_NEW_GAME'; seed?: number }
+  | { type: 'START_NEW_GAME'; seed?: number; difficulty?: Difficulty }
   | { type: 'LOAD_SAVED_GAME'; state: GameState }
   | { type: 'UNLOCK_FORECAST_RADAR' }
   | { type: 'PROCEED_TO_DECISION' }
@@ -85,7 +86,10 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
   };
 }
 
-export function createInitialGameState(seed = Date.now() & 0x7fffffff): GameState {
+export function createInitialGameState(
+  seed = Date.now() & 0x7fffffff,
+  difficulty: Difficulty = 'normal',
+): GameState {
   const normalizedSeed = seed === 0 ? 20261214 : seed;
   const { schedule, rngState } = generate30DaySchedule(normalizedSeed);
 
@@ -94,7 +98,8 @@ export function createInitialGameState(seed = Date.now() & 0x7fffffff): GameStat
     rngState,
     phase: 'morning',
     day: 1,
-    cash: INITIAL_CASH,
+    difficulty,
+    cash: getDifficultyConfig(difficulty).startCash,
     rating: INITIAL_RATING,
     fairPrice: INITIAL_FAIR_PRICE,
     memberPool: INITIAL_MEMBER_POOL,
@@ -149,7 +154,7 @@ function mergeOrPushBuff(existing: ActiveBuff[], incoming: ActiveBuff): ActiveBu
 export function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
     case 'START_NEW_GAME': {
-      return createInitialGameState(action.seed ?? (Date.now() & 0x7fffffff));
+      return createInitialGameState(action.seed ?? (Date.now() & 0x7fffffff), action.difficulty ?? 'normal');
     }
 
     case 'LOAD_SAVED_GAME': {

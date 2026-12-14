@@ -1,3 +1,5 @@
+export type Difficulty = 'easy' | 'normal' | 'hard';
+
 export type Phase =
   | 'title'
   | 'morning'
@@ -234,6 +236,7 @@ export interface DailyAuditResult {
 
 export interface GameState {
   seed: number;
+  difficulty?: Difficulty;
   rngState: number;
   phase: Phase;
   day: number;

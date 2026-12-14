@@ -1,7 +1,7 @@
-import { DAY10_INSPECTION_FINE, DAY15_RENT_AMOUNT, MARKET_CONDITIONS, MAX_DAYS } from './constants';
+import { getDifficultyConfig, DAY10_INSPECTION_FINE, DAY15_RENT_AMOUNT, MARKET_CONDITIONS, MAX_DAYS } from './constants';
 import type { ResolvedDayEffects } from './economy';
 import { EMPTY_RESOLVED_EFFECTS } from './economy';
-import { nextFloat, pickRandom } from './rng';
+import { nextFloat } from './rng';
 import type {
   ActiveBuff,
   DailyDecision,
@@ -1324,6 +1324,276 @@ export const DAILY_EVENTS: GameEvent[] = [
       },
     ],
   },
+
+  // ── 新增随机事件 ──
+  {
+    id: 'food_poisoning_rumor',
+    title: '【网传“酒店早餐吃坏肚子”】',
+    category: 'crisis',
+    story: '一条没有证据的短视频在本地群里疯传，前台电话被打爆，好几位预订客人在问能不能退。',
+    choices: [
+      {
+        id: 'open_kitchen',
+        label: 'A. 开放后厨直播，请卫生局来检查',
+        tag: '花钱自证',
+        previewSummary: '现金 -¥1,200 · 口碑 +0.10★',
+        outcomeText: '检查结果全优，直播间里网友反转点赞，客人反而更放心了。',
+        effects: { cashDelta: -1200, ratingDelta: 0.1 },
+      },
+      {
+        id: 'ignore_rumor',
+        label: 'B. 不回应，等风头过去',
+        tag: '硬扛',
+        previewSummary: '口碑 -0.30★ · 明日客流 -15%',
+        outcomeText: '谣言发酵了一整晚，不少客人悄悄取消了订单。',
+        effects: { ratingDelta: -0.3, nextDayBuff: { id: 'rumor_hit', label: '谣言余波', description: '流言影响，明日订房需求 -15%', remainingDays: 1, demandMultMod: -0.15 } },
+      },
+      {
+        id: 'influencer_clarify_ad',
+        label: 'C. 请本地大V发视频澄清',
+        tag: '激励视频',
+        previewSummary: '看广告破局 · 口碑 ±0★ · 明日客流 +5%',
+        requiresAd: true,
+        adPlacement: 'event_rescue',
+        outcomeText: '大V实地探店并为你辟谣，评论区一片“冤枉好店”。',
+        effects: { nextDayBuff: { id: 'clarified', label: '辟谣加成', description: '澄清后关注度上升，明日订房需求 +5%', remainingDays: 1, demandMultMod: 0.05 } },
+      },
+    ],
+  },
+  {
+    id: 'power_outage',
+    title: '【整栋楼突发停电】',
+    category: 'crisis',
+    story: '晚高峰时整栋楼跳闸，电梯停了，空调也停了，前台一片漆黑。',
+    choices: [
+      {
+        id: 'rent_generator',
+        label: 'A. 紧急租发电机',
+        tag: '应急花钱',
+        previewSummary: '现金 -¥1,500',
+        outcomeText: '发电机轰鸣着救了场，客人们打着手电筒顺利入住。',
+        effects: { cashDelta: -1500 },
+      },
+      {
+        id: 'candle_night',
+        label: 'B. 点蜡烛搞“烛光之夜”',
+        tag: '化危为趣',
+        previewSummary: '今日少卖 3 间 · 口碑 +0.05★',
+        outcomeText: '你把停电变成了浪漫活动，客人拍照发了朋友圈。',
+        effects: { unavailableRoomsToday: 3, ratingDelta: 0.05 },
+      },
+      {
+        id: 'free_upgrade_wait',
+        label: 'C. 道歉并赠送明日早餐券',
+        tag: '赔礼收心',
+        previewSummary: '现金 -¥600 · 口碑 -0.05★ · 老客 +0.5 人',
+        outcomeText: '大家虽然抱怨，但对赠券还算满意。',
+        effects: { cashDelta: -600, ratingDelta: -0.05, memberPoolDelta: 0.5 },
+      },
+    ],
+  },
+  {
+    id: 'tour_group_walkin',
+    title: '【旅游大巴临时靠港】',
+    category: 'opportunity',
+    story: '一辆满载 20 多位游客的大巴停在门口，导游问还有没有空房，要求价格再便宜点。',
+    choices: [
+      {
+        id: 'take_tour',
+        label: 'A. 打 8 折全接下',
+        tag: '薄利多销',
+        previewSummary: '今日订房需求 +25%',
+        outcomeText: '虽然单价低了点，但前台忙得停不下来，房间一下子满了。',
+        effects: { demandMultToday: 1.25 },
+      },
+      {
+        id: 'upsell_tour',
+        label: 'B. 原价接待并推荐早餐套餐',
+        tag: '稳健赚钱',
+        previewSummary: '今日需求 +8% · 现金 +¥600',
+        outcomeText: '导游很给面子，团员也乐意加购早餐。',
+        effects: { demandMultToday: 1.08, cashDelta: 600 },
+      },
+    ],
+  },
+  {
+    id: 'chef_quits',
+    title: '【后厨主管突然离职】',
+    category: 'crisis',
+    story: '早上七点，后厨主管发来一条微信：“老板，我不干了。”今天的早餐还没人做。',
+    choices: [
+      {
+        id: 'hire_temp_chef',
+        label: 'A. 高价请临时大厨救场',
+        tag: '花钱稳住',
+        previewSummary: '现金 -¥900',
+        outcomeText: '临时大厨手艺不错，客人毫无察觉。',
+        effects: { cashDelta: -900 },
+      },
+      {
+        id: 'simple_breakfast',
+        label: 'B. 只供应简餐',
+        tag: '省钱',
+        previewSummary: '口碑 -0.12★ · 耗材 -¥3/间（今日）',
+        outcomeText: '客人对简餐不太满意，但成本确实降了。',
+        effects: { ratingDelta: -0.12, extraVcToday: -3 },
+      },
+    ],
+  },
+  {
+    id: 'bridal_booking',
+    title: '【婚庆公司想包下一整层】',
+    category: 'opportunity',
+    story: '一家婚庆公司想为周末婚礼包下一层楼的客房，要求你给个价。',
+    choices: [
+      {
+        id: 'bridal_deal',
+        label: 'A. 接下包层并送婚房布置',
+        tag: '赚大钱',
+        previewSummary: '现金 +¥1,800 · 今日少卖 5 间 · 口碑 +0.10★',
+        outcomeText: '新人们十分满意，现场还拍了一组你们酒店的照片。',
+        effects: { cashDelta: 1800, unavailableRoomsToday: 5, ratingDelta: 0.1 },
+      },
+      {
+        id: 'bridal_pass',
+        label: 'B. 婉拒，保证散客体验',
+        tag: '稳妥',
+        previewSummary: '口碑 +0.03★',
+        outcomeText: '你选择守住日常经营，常客们没有受到影响。',
+        effects: { ratingDelta: 0.03 },
+      },
+    ],
+  },
+  {
+    id: 'health_inspection_surprise',
+    title: '【卫生局突击抽查】',
+    category: 'crisis',
+    story: '两位穿制服的检查员走进大堂，说要“随便看看”。',
+    choices: [
+      {
+        id: 'open_all_rooms',
+        label: 'A. 全程陪同、立刻整改',
+        tag: '认真应对',
+        previewSummary: '现金 -¥700 · 口碑 +0.08★',
+        outcomeText: '检查员给出了一份“良好”评价，贴在了前台。',
+        effects: { cashDelta: -700, ratingDelta: 0.08 },
+      },
+      {
+        id: 'stall_inspection',
+        label: 'B. 找借口拖延',
+        tag: '冒险',
+        previewSummary: '现金 -¥2,000 · 口碑 -0.10★',
+        outcomeText: '拖延被看出来了，罚款单随后就到。',
+        effects: { cashDelta: -2000, ratingDelta: -0.1 },
+      },
+    ],
+  },
+  {
+    id: 'local_festival_bazaar',
+    title: '【门口街道办起了夜市】',
+    category: 'opportunity',
+    story: '今晚酒店门口的街道办起夜市，人流量暴增。',
+    choices: [
+      {
+        id: 'sell_snacks',
+        label: 'A. 门口摆摊卖小吃',
+        tag: '赚外快',
+        previewSummary: '现金 +¥800 · 今日需求 +12%',
+        outcomeText: '小吃摊生意红火，不少逛夜市的游客顺势问起了房价。',
+        effects: { cashDelta: 800, demandMultToday: 1.12 },
+      },
+      {
+        id: 'just_watch',
+        label: 'B. 保持安静，关好大门',
+        tag: '避开嘈杂',
+        previewSummary: '口碑 +0.03★',
+        outcomeText: '夜市虽然热闹，但你的住客睡得很安稳。',
+        effects: { ratingDelta: 0.03 },
+      },
+    ],
+  },
+  {
+    id: 'rival_poaches_staff',
+    title: '【竞对酒店高薪挖走金牌管家】',
+    category: 'competitor',
+    story: '对面新开业的酒店开出翻倍薪水，你最得力的管家递上了辞职信。',
+    choices: [
+      {
+        id: 'counter_raise',
+        label: 'A. 加薪挽留',
+        tag: '花钱留人',
+        previewSummary: '现金 -¥1,000 · 未来 3 天订房需求 +6%',
+        outcomeText: '管家决定留下，并在后面几天工作更卖力了。',
+        effects: { cashDelta: -1000, grantBuff: { id: 'loyal_butler', label: '忠诚管家', description: '管家被挽留后更用心，未来3天订房需求 +6%', remainingDays: 3, demandMultMod: 0.06 } },
+      },
+      {
+        id: 'let_go',
+        label: 'B. 祝福他，另招新人',
+        tag: '节省开支',
+        previewSummary: '口碑 -0.10★ · 明日客流 -8%',
+        outcomeText: '新人上手慢，客人感觉服务不如以前了。',
+        effects: { ratingDelta: -0.1, nextDayBuff: { id: 'new_staff', label: '新人磨合', description: '新员工熟悉中，明日订房需求 -8%', remainingDays: 1, demandMultMod: -0.08 } },
+      },
+    ],
+  },
+  {
+    id: 'lost_wallet',
+    title: '【客人落下装满现金的钱包】',
+    category: 'opportunity',
+    story: '前台在沙发缝里发现一只鼓鼓的钱包，里面有证件和一沓现金。',
+    choices: [
+      {
+        id: 'return_wallet',
+        label: 'A. 联系失主原样归还',
+        tag: '诚信经营',
+        previewSummary: '口碑 +0.15★ · 老客 +1 人',
+        outcomeText: '失主千恩万谢，还在点评里写了一篇暖心长评。',
+        effects: { ratingDelta: 0.15, memberPoolDelta: 1.0 },
+      },
+      {
+        id: 'tempt_keep',
+        label: 'B. 登记后交给派出所',
+        tag: '按规矩办',
+        previewSummary: '口碑 +0.05★',
+        outcomeText: '你按流程交给了警方，没出任何差错。',
+        effects: { ratingDelta: 0.05 },
+      },
+    ],
+  },
+  {
+    id: 'water_heater_failure',
+    title: '【热水器集体罢工】',
+    category: 'crisis',
+    story: '早上七点，三个楼层的客人同时抱怨洗澡没有热水。',
+    choices: [
+      {
+        id: 'urgent_repair',
+        label: 'A. 立刻叫师傅上门抢修',
+        tag: '快速修复',
+        previewSummary: '现金 -¥1,100',
+        outcomeText: '师傅半小时修好了，客人只是稍微等了一下。',
+        effects: { cashDelta: -1100 },
+      },
+      {
+        id: 'cold_shower_discount',
+        label: 'B. 给所有客人打折补偿',
+        tag: '损失利润',
+        previewSummary: '现金 -¥500 · 口碑 -0.08★ · 耗材 +¥2/间',
+        outcomeText: '客人们将就着洗了冷水澡，但都拿到了补偿券。',
+        effects: { cashDelta: -500, ratingDelta: -0.08, extraVcToday: 2 },
+      },
+      {
+        id: 'plumber_ad',
+        label: 'C. 请平台推荐的师傅免费上门',
+        tag: '激励视频',
+        previewSummary: '看广告破局 · 现金 ¥0 · 口碑 +0.03★',
+        requiresAd: true,
+        adPlacement: 'event_rescue',
+        outcomeText: '平台师傅火速到场，免费完成了维修。',
+        effects: { ratingDelta: 0.03 },
+      },
+    ],
+  },
 ];
 
 const NOISE_EVENT_IDS = new Set([
@@ -1350,8 +1620,21 @@ export function pickDailyEvent(state: GameState): {
       ? unusedEligible
       : DAILY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
 
-  const picked = pickRandom(state.rngState, pool);
-  return { event: picked.item, rngState: picked.rngState };
+  const diff = getDifficultyConfig(state.difficulty);
+  const weightOf = (ev: GameEvent) =>
+    ev.category === 'crisis' ? diff.badEventWeight : ev.category === 'opportunity' ? diff.goodEventWeight : 1;
+  const total = pool.reduce((sum, ev) => sum + weightOf(ev), 0);
+  const roll = nextFloat(state.rngState);
+  let acc = roll.value * total;
+  let chosen = pool[pool.length - 1];
+  for (const ev of pool) {
+    acc -= weightOf(ev);
+    if (acc <= 0) {
+      chosen = ev;
+      break;
+    }
+  }
+  return { event: chosen, rngState: roll.rngState };
 }
 
 function applySingleEffectSpec(

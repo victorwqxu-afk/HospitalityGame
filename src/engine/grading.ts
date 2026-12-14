@@ -1,4 +1,4 @@
-import { INITIAL_CASH, MAX_DAYS } from './constants';
+import { getDifficultyConfig, MAX_DAYS } from './constants';
 import { getHotelAssetValuation, getTotalRooms } from './expansions';
 import type { FinalGrade, FinalReportData, GameState } from './types';
 
@@ -7,7 +7,7 @@ export function buildFinalReport(state: GameState): FinalReportData {
   const isVictory = state.phase === 'victory' || (daysSurvived >= MAX_DAYS && state.cash >= 0);
 
   const totalOperatingProfit = state.history.reduce((sum, d) => sum + d.operatingProfit, 0);
-  const totalNetProfit = state.cash - INITIAL_CASH;
+  const totalNetProfit = state.cash - getDifficultyConfig(state.difficulty).startCash;
   const assetValuation = getHotelAssetValuation(state);
   const totalWealth = state.cash + assetValuation;
   const totalRooms = getTotalRooms(state);

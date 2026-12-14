@@ -1,5 +1,6 @@
 import {
   INITIAL_FC_PER_DAY,
+  getDifficultyConfig,
   INITIAL_VC_PER_ROOM,
   MARKET_CONDITIONS,
   MAX_ADR,
@@ -306,7 +307,7 @@ export function estimateDecisionPreview(
   const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
 
   const estOtaDemand = Math.round(
-    totalRooms * baseDemand * condition.demandMult * buff.demandMult * buff.otaTrafficMult * eOta,
+    totalRooms * baseDemand * condition.demandMult * buff.demandMult * getDifficultyConfig(state.difficulty).demandMult * buff.otaTrafficMult * eOta,
   );
   const estMemberDemand = Math.round(
     safeMemberPool *
@@ -338,7 +339,7 @@ export function estimateDecisionPreview(
       INITIAL_VC_PER_ROOM - upg.vcReduction + buff.vcDelta,
     );
     const vc = totalSold * effectiveVc;
-    const fc = Math.max(0, INITIAL_FC_PER_DAY + exp.extraFc + staffCostDelta + buff.fcDelta);
+    const fc = Math.max(0, INITIAL_FC_PER_DAY + getDifficultyConfig(state.difficulty).fcExtra + exp.extraFc + staffCostDelta + buff.fcDelta);
     const profit = Math.round(
       groupRev + otaRev + memberRev - commission + restaurantProfit + branchProfit - vc - fc,
     );
@@ -445,7 +446,7 @@ export function simulateDaySettlement(
   const eOta = calculateElasticity(effectiveAdr, marketFairPrice, condition, false);
   const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
 
-  const totalDemandMult = buff.demandMult * eventEffects.demandMultToday;
+  const totalDemandMult = buff.demandMult * eventEffects.demandMultToday * getDifficultyConfig(state.difficulty).demandMult;
   const totalOtaTrafficMult = buff.otaTrafficMult * eventEffects.otaTrafficMultToday;
 
   const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
@@ -504,7 +505,7 @@ export function simulateDaySettlement(
   const vc = (roomsSold + compedRooms) * effectiveVcPerRoom;
   const fc = Math.max(
     0,
-    INITIAL_FC_PER_DAY + exp.extraFc + staffCostDelta + buff.fcDelta + eventEffects.extraFcToday,
+    INITIAL_FC_PER_DAY + getDifficultyConfig(state.difficulty).fcExtra + exp.extraFc + staffCostDelta + buff.fcDelta + eventEffects.extraFcToday,
   );
 
   const operatingProfit = Math.round(

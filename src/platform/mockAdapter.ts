@@ -106,6 +106,8 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       Number.isFinite(parsed.totalCommissionSaved)
         ? parsed.totalCommissionSaved
         : 0,
+    difficulty:
+      parsed.difficulty === 'easy' || parsed.difficulty === 'hard' ? parsed.difficulty : 'normal',
     currentDecision: {
       adr,
       otaQuota,

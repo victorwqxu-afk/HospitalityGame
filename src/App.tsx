@@ -24,6 +24,7 @@ import type {
   MarketingActionId,
   UpgradeId,
 } from './engine/types';
+import type { Difficulty } from './engine/types';
 import { getPlatformBridge } from './platform';
 import type { RewardedAdResult } from './platform';
 import {
@@ -215,7 +216,7 @@ export function App() {
     if (!next) playTick();
   };
 
-  const handleStartNew = () => {
+  const handleStartNew = (difficulty: Difficulty = 'normal') => {
     clearSimTimers();
     setIsSimulating(false);
     lastCelebratedAuditDayRef.current = 0;
@@ -223,7 +224,7 @@ export function App() {
     unlockedAchievementIdsRef.current = new Set();
     platform.clearRun();
     playTick();
-    dispatch({ type: 'START_NEW_GAME' });
+    dispatch({ type: 'START_NEW_GAME', difficulty });
     if (!hasSeenQuickGuide()) {
       setShowGuideModal(true);
     }
@@ -482,7 +483,7 @@ export function App() {
           <FinalReport
             state={state}
             isTapTap={platform.env === 'taptap'}
-            onRestart={handleStartNew}
+            onRestart={() => handleStartNew(state.difficulty ?? 'normal')}
             onBackToTitle={() => {
               playTick();
               dispatch({ type: 'RESET_TO_TITLE' });
