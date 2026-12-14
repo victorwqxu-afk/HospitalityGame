@@ -400,6 +400,10 @@ export function App() {
               adBusy={adBusy}
               onUnlockRadar={handleUnlockRadar}
               onSkipSim={finishOpeningShow}
+              onInspectRoom={(text, tone) => {
+                playTick();
+                spawnPopup(text, tone, 50, 36);
+              }}
             />
           </>
         )}

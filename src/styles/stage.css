@@ -12,6 +12,7 @@
   flex-direction: column;
   justify-content: space-between;
   box-shadow: 0 6px 18px rgba(29, 78, 216, 0.14);
+  transition: background 0.55s ease, border-color 0.4s ease;
 }
 
 .hotel-stage.cond-concert {
@@ -36,6 +37,16 @@
 
 .hotel-stage.cond-slump {
   background: linear-gradient(180deg, #47688a 0%, #7aa0c4 60%, #dce8f5 100%);
+}
+
+.hotel-stage.mode-simulating {
+  background: linear-gradient(180deg, #1e3a8a 0%, #3b82f6 38%, #f59e0b 84%, #fde68a 100%);
+  border-color: #f59e0b;
+}
+
+.hotel-stage.mode-audit {
+  background: linear-gradient(180deg, #0b1d45 0%, #173673 56%, #315a9e 100%);
+  border-color: #3b82f6;
 }
 
 .hotel-stage.mode-event {
@@ -141,6 +152,28 @@
   background: rgba(255, 255, 255, 0.8);
   box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
   animation: bokehDrift 4.2s ease-in-out infinite;
+}
+
+@keyframes starTwinkle {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.2);
+  }
+}
+
+.night-star {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
+  animation: starTwinkle 2.4s ease-in-out infinite;
 }
 
 /* Stage Top Floating HUD Bar */
@@ -366,12 +399,24 @@
 }
 
 .room-window {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  cursor: pointer;
   height: 14px;
   border-radius: 3px;
   background: #dde8f6;
   border: 1px solid #bdd0ea;
-  transition: background-color 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease, filter 0.15s ease;
   position: relative;
+}
+
+.room-window:hover {
+  filter: brightness(1.06);
 }
 
 .rooms-grid.compact .room-window {

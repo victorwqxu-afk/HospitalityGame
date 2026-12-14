@@ -21,7 +21,16 @@ interface HotelStageProps {
   adBusy: boolean;
   onUnlockRadar: () => void;
   onSkipSim: () => void;
+  onInspectRoom?: (label: string, tone: StagePopup['tone']) => void;
 }
+
+const NIGHT_STARS = [
+  { left: '14%', top: '18%', delay: '0s' },
+  { left: '34%', top: '11%', delay: '0.6s' },
+  { left: '56%', top: '22%', delay: '1.2s' },
+  { left: '76%', top: '14%', delay: '0.4s' },
+  { left: '89%', top: '26%', delay: '0.9s' },
+];
 
 const RAIN_OFFSETS = [8, 17, 26, 35, 44, 53, 62, 71, 80, 89, 95];
 const BOKEH_SPOTS = [
@@ -40,6 +49,7 @@ export function HotelStage({
   adBusy,
   onUnlockRadar,
   onSkipSim,
+  onInspectRoom,
 }: HotelStageProps) {
   const schedule = state.schedule[state.day - 1];
   const condition = MARKET_CONDITIONS[schedule.conditionId];
@@ -128,6 +138,19 @@ export function HotelStage({
     >
       {/* Dynamic Atmospheric Sky FX */}
       <div className="stage-sky-fx" aria-hidden="true">
+        {mode === 'audit' &&
+          NIGHT_STARS.map((star, i) => (
+            <div
+              key={i}
+              className="night-star"
+              style={{
+                left: star.left,
+                top: star.top,
+                animationDelay: star.delay,
+              }}
+            />
+          ))}
+
         {schedule.conditionId === 'weekday_rain' &&
           RAIN_OFFSETS.map((leftPct, i) => (
             <div
@@ -273,18 +296,38 @@ export function HotelStage({
                   mode === 'simulating' &&
                   litClass !== '' &&
                   idx >= Math.max(0, visibleLitCap - 4);
+                const roomNo = `${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}房`;
+                const inspectLabel = isNewlyBuilt
+                  ? `${roomNo} · 今夜新建`
+                  : isOffline
+                    ? `${roomNo} · 停售维修`
+                    : litClass === 'lit-group'
+                      ? `${roomNo} · 团单包房`
+                      : litClass === 'lit-ota'
+                        ? `${roomNo} · 订房平台`
+                        : litClass === 'lit-member'
+                          ? `${roomNo} · 回头客免抽成`
+                          : `${roomNo} · 空房待售`;
+                const inspectTone: StagePopup['tone'] = isNewlyBuilt
+                  ? 'cyan'
+                  : isOffline
+                    ? 'coral'
+                    : litClass === 'lit-ota'
+                      ? 'amber'
+                      : litClass === 'lit-member'
+                        ? 'lime'
+                        : 'cyan';
 
                 return (
-                  <div
+                  <button
                     key={idx}
+                    type="button"
                     className={`room-window ${litClass} ${isNewlyBuilt ? 'newly-built' : ''} ${
                       isOffline ? 'offline' : ''
                     } ${hasMattress ? 'has-mattress' : ''} ${justLit ? 'just-lit' : ''}`}
-                    title={
-                      isNewlyBuilt
-                        ? `房号 ${Math.floor(idx / 5) + 1}0${(idx % 5) + 1} · 新扩建客房，明日投入营业`
-                        : `房号 ${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}`
-                    }
+                    aria-label={inspectLabel}
+                    title={inspectLabel}
+                    onClick={() => onInspectRoom?.(inspectLabel, inspectTone)}
                   />
                 );
               })}

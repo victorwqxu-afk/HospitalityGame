@@ -154,6 +154,26 @@ export function OperationsDock({
           </div>
         </div>
 
+        {(() => {
+          const diffPct = Math.round(
+            ((preview.effectiveAdr - preview.marketFairPrice) /
+              Math.max(1, preview.marketFairPrice)) *
+              100,
+          );
+          return (
+            <div className="card-row-between" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+              <span>
+                {diffPct === 0
+                  ? '✓ 贴合今日参考价'
+                  : diffPct > 0
+                    ? `📈 比参考价高 ${diffPct}%`
+                    : `📉 低于参考价 ${Math.abs(diffPct)}%`}
+              </span>
+              <span className="tabular">调价范围 ¥{MIN_ADR}~¥{preview.adrCeiling}</span>
+            </div>
+          );
+        })()}
+
         <div className="slider-row">
           <button
             id="adr-minus-btn"

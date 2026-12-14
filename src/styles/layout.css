@@ -724,6 +724,34 @@
   color: var(--text-primary);
 }
 
+/* Audit Cashflow Visual Bar */
+.cashflow-bar-wrap {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cashflow-bar-track {
+  display: flex;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2ecf8;
+}
+
+.cashflow-bar-in {
+  background: linear-gradient(90deg, #3b82f6 0%, #1d4ed8 100%);
+  transition: width 0.35s ease;
+}
+
+.cashflow-bar-out {
+  background: linear-gradient(90deg, #fbbf24 0%, #d97706 100%);
+  transition: width 0.35s ease;
+}
+
 /* Night Guest Review Cards */
 .review-strip {
   display: flex;

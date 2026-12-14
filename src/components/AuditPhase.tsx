@@ -136,6 +136,30 @@ export function AuditPhase({
           </div>
         </div>
 
+        {/* Visual Income vs Expense Bar */}
+        {(() => {
+          const totalInflow = audit.revenue + audit.restaurantProfit + audit.branchProfit;
+          const totalOutflow = audit.commission + audit.vc + audit.fc;
+          const totalFlow = Math.max(1, totalInflow + totalOutflow);
+          const inflowPct = Math.round((totalInflow / totalFlow) * 100);
+          return (
+            <div className="cashflow-bar-wrap" aria-label="今日总进账与总支出占比对比">
+              <div className="card-row-between" style={{ fontSize: '10.5px', fontWeight: 700 }}>
+                <span style={{ color: 'var(--lime-bright)' }}>
+                  总进账 ¥{totalInflow.toLocaleString()}
+                </span>
+                <span style={{ color: '#b45309' }}>
+                  总支出 ¥{totalOutflow.toLocaleString()}
+                </span>
+              </div>
+              <div className="cashflow-bar-track">
+                <div className="cashflow-bar-in" style={{ width: `${inflowPct}%` }} />
+                <div className="cashflow-bar-out" style={{ width: `${100 - inflowPct}%` }} />
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Compact Event Receipt Strip */}
         {audit.eventResolution && (
           <div
