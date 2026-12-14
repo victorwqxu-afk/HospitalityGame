@@ -7,6 +7,7 @@ import {
   MAX_DAYS,
 } from '../engine/constants';
 import { getNextExpansionOffer } from '../engine/expansions';
+import { generateNightReviews } from '../engine/reviews';
 import type {
   ExpansionActionId,
   GameState,
@@ -258,6 +259,21 @@ export function AuditPhase({
           </div>
         )}
       </article>
+
+      {/* Dynamic Night Guest Reviews */}
+      <div className="review-strip" aria-label="今夜住客评价">
+        <div className="kicker" style={{ marginBottom: '2px' }}>💬 今夜住客评价</div>
+        {generateNightReviews(state, audit).map((rev, idx) => (
+          <div key={idx} className={`review-row ${rev.tone}`}>
+            <span className="review-avatar">{rev.icon}</span>
+            <div className="review-body">
+              <span className="review-who">{rev.guestType}</span>
+              <span className="review-stars">{'★'.repeat(rev.stars)}</span>
+              <span>「{rev.text}」</span>
+            </div>
+          </div>
+        ))}
+      </div>
 
       {/* Emergency Bridge Loan */}
       {canBorrow && (

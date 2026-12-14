@@ -723,6 +723,66 @@
   color: var(--text-primary);
 }
 
+/* Night Guest Review Cards */
+.review-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 9px 11px;
+  box-shadow: var(--shadow-card);
+}
+
+.review-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: #f5f9ff;
+  border: 1px solid #e2ecfb;
+}
+
+.review-row.bad {
+  background: #fff5f5;
+  border-color: rgba(220, 38, 38, 0.22);
+}
+
+.review-row.neutral {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.22);
+}
+
+.review-avatar {
+  font-size: 14px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.review-body {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.review-who {
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-right: 5px;
+}
+
+.review-stars {
+  font-size: 10px;
+  color: #d97706;
+  margin-right: 5px;
+}
+
+.review-text {
+  color: var(--text-secondary);
+}
+
 /* Grade Seal */
 .grade-seal {
   width: 72px;

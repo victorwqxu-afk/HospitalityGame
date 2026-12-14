@@ -12,6 +12,7 @@ import {
   getMarketFairPrice,
   simulateDaySettlement,
 } from '../economy';
+import { DAILY_EVENTS, resolveEventChoice } from '../events';
 import {
   getHotelAssetValuation,
   getNextExpansionOffer,
@@ -19,6 +20,7 @@ import {
 } from '../expansions';
 import { createInitialGameState, gameReducer } from '../gameReducer';
 import { buildFinalReport } from '../grading';
+import { generateNightReviews } from '../reviews';
 import { sanitizeSavedRun } from '../../platform/mockAdapter';
 
 describe('Hospitality Economy & State Machine', () => {
@@ -342,5 +344,62 @@ describe('Hospitality Economy & State Machine', () => {
     expect(peakPremium.audit.fc).toBe(peakStd.audit.fc + 550);
     expect(peakPremium.audit.ratingBreakdown.some((r) => r.label.includes('金牌管家'))).toBe(true);
     expect(peakPremium.audit.memberPoolDelta).toBeGreaterThan(peakStd.audit.memberPoolDelta);
+  });
+
+  it('generates context-aware night reviews and enables 4 new expansion/housekeeping events', () => {
+    const expandedState = {
+      ...createInitialGameState(2026),
+      day: 26,
+      rating: 4.3,
+      memberPool: 16,
+      renovationLevel: 2,
+      restaurantLevel: 2,
+      branchCount: 1,
+    };
+
+    const { audit } = simulateDaySettlement(expandedState, {
+      adr: 520,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'premium',
+    });
+    const reviews = generateNightReviews(expandedState, audit);
+    expect(reviews).toHaveLength(2);
+    expect(reviews.some((r) => r.guestType === '老会员' || r.guestType === '常旅客' || r.guestType === '美食住客')).toBe(true);
+
+    // Lean overload on high occupancy produces housekeeping review
+    const leanState = { ...expandedState, memberPool: 4, restaurantLevel: 0, branchCount: 0 };
+    const { audit: leanAudit } = simulateDaySettlement(leanState, {
+      adr: 360,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'lean',
+    });
+    const leanReviews = generateNightReviews(leanState, leanAudit);
+    expect(leanReviews.some((r) => r.text.includes('保洁'))).toBe(true);
+
+    // Check eligibility gates and clean resolution for the 4 new events
+    const base = createInitialGameState(808);
+    const newIds = [
+      'restaurant_food_critic',
+      'branch_corporate_contract',
+      'renovation_magazine_feature',
+      'housekeeping_peak_rush',
+    ];
+    for (const id of newIds) {
+      const ev = DAILY_EVENTS.find((e) => e.id === id);
+      expect(ev).toBeDefined();
+      expect(ev!.isEligible?.(base)).toBe(false);
+      expect(ev!.isEligible?.(expandedState)).toBe(true);
+      const res = resolveEventChoice(
+        expandedState,
+        expandedState.currentDecision,
+        ev!,
+        ev!.choices[0],
+        false,
+      );
+      expect(Number.isFinite(res.dayEffects.eventCashDelta)).toBe(true);
+      expect(Number.isFinite(res.dayEffects.ratingDelta)).toBe(true);
+    }
   });
 });

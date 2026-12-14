@@ -1159,6 +1159,171 @@ export const DAILY_EVENTS: GameEvent[] = [
       },
     ],
   },
+
+  // 27
+  {
+    id: 'restaurant_food_critic',
+    title: '【美食探店博主光临西餐厅】',
+    category: 'opportunity',
+    story:
+      '本地坐拥百万粉丝的餐饮挑剔评委悄悄订座你家一楼西餐厅，大堂经理一眼认出了他！',
+    isEligible: (s) => (s.restaurantLevel ?? 0) >= 1,
+    choices: [
+      {
+        id: 'chef_tasting',
+        label: 'A. 安排主厨招牌试菜礼遇并介绍住店套餐',
+        tag: '借势破圈',
+        previewSummary: '现金 -¥350 · 口碑 +0.14★ · 回头客 +2人 · 2天客流 +15%',
+        outcomeText: '评委连发三条长赞“精品酒店里藏着宝藏西餐厅”，吃货住客慕名订房！',
+        effects: {
+          cashDelta: -350,
+          ratingDelta: 0.14,
+          memberPoolDelta: 2.0,
+          grantBuff: {
+            id: 'critic_foodie_buzz',
+            label: '宝藏西餐厅口碑发酵',
+            description: '美食推荐带动未来2天全店订房需求 +15%',
+            remainingDays: 2,
+            demandMultMod: 0.15,
+          },
+        },
+      },
+      {
+        id: 'standard_service',
+        label: 'B. 不搞特权正常服务，靠硬实力拿高分',
+        tag: '稳赚餐费',
+        previewSummary: '现金 +¥450 · 口碑 +0.04★',
+        outcomeText: '评委按原价买单离开，对餐厅稳定的出品水平点头认可。',
+        effects: {
+          cashDelta: 450,
+          ratingDelta: 0.04,
+        },
+      },
+    ],
+  },
+
+  // 28
+  {
+    id: 'branch_corporate_contract',
+    title: '【跨城企业签约连锁差旅协议】',
+    category: 'opportunity',
+    story:
+      '看到栖梧公馆开出分店形成连锁规模，一家科技公司行政总监主动上门洽谈多城差旅直采储值！',
+    isEligible: (s) => (s.branchCount ?? 0) >= 1,
+    choices: [
+      {
+        id: 'sign_vip_alliance',
+        label: 'A. 签约企业会员通道并打通总店分店权益',
+        tag: '连锁留客',
+        previewSummary: '现金 +¥1,200 · 回头客 +3人 · 口碑 +0.08★',
+        outcomeText: '对方预存首批差旅款并让员工全部关注本店直订号，老客池大涨！',
+        effects: {
+          cashDelta: 1200,
+          memberPoolDelta: 3.0,
+          ratingDelta: 0.08,
+        },
+      },
+      {
+        id: 'voucher_pack',
+        label: 'B. 直接一次性售出商旅住店礼券包',
+        tag: '快速变现',
+        previewSummary: '现金 +¥1,600 · 回头客 +1人',
+        outcomeText: '现金快速落袋，资金流瞬间宽裕了不少。',
+        effects: {
+          cashDelta: 1600,
+          memberPoolDelta: 1.0,
+        },
+      },
+    ],
+  },
+
+  // 29
+  {
+    id: 'renovation_magazine_feature',
+    title: '【城市设计杂志约拍重装精品房】',
+    category: 'opportunity',
+    story:
+      '重装后的公馆颜值出圈，《城市建筑美学》编辑部想借用一间主力景观看房拍摄专栏大片！',
+    isEligible: (s) => (s.renovationLevel ?? 0) >= 1,
+    choices: [
+      {
+        id: 'host_photoshoot',
+        label: 'A. 大方腾出 1 间房配合专业布光实拍',
+        tag: '永久提价',
+        previewSummary: '今日免单1间 · 参考房价永久 +¥15 · 口碑 +0.15★',
+        outcomeText: '专题刊出后公馆直接跻身本地设计打卡名店，客人普遍愿意付更高房价！',
+        effects: {
+          freeRoomCountToday: 1,
+          fairPricePermanentDelta: 15,
+          ratingDelta: 0.15,
+        },
+      },
+      {
+        id: 'lobby_only_shoot',
+        label: 'B. 仅提供大堂与官方图库供刊发',
+        tag: '保住房量',
+        previewSummary: '不占客房 · 口碑 +0.08★ · 明日需求 +15%',
+        outcomeText: '编辑虽然觉得略可惜，但依然在文末附上了本店推荐链接。',
+        effects: {
+          ratingDelta: 0.08,
+          nextDayBuff: {
+            id: 'design_mag_traffic',
+            label: '美学杂志曝光流量',
+            description: '专题图文引流，明日订房需求 +15%',
+            remainingDays: 1,
+            demandMultMod: 0.15,
+          },
+        },
+      },
+    ],
+  },
+
+  // 30
+  {
+    id: 'housekeeping_peak_rush',
+    title: '【连住退房高峰保洁人手吃紧】',
+    category: 'crisis',
+    story:
+      '今天十几间连住客同时退房、换洗布草堆积如山，客房部领班急得满头大汗：“下午两点前肯定打扫不完！”',
+    isEligible: (s) => s.day >= 6,
+    choices: [
+      {
+        id: 'overtime_bonus',
+        label: 'A. 立刻加发加班餐补激励全员突击抢房',
+        tag: '花钱保房',
+        previewSummary: '今日房租工资 +¥420 · 口碑 +0.06★',
+        outcomeText: '全员干劲十足在两点前全部整理完毕，还顺手帮客人叠好了衣物。',
+        effects: {
+          extraFcToday: 420,
+          ratingDelta: 0.06,
+        },
+      },
+      {
+        id: 'stall_turnover',
+        label: 'B. 不加预算慢吞吞打扫，锁掉 4 间未完工客房',
+        tag: '停售损誉',
+        previewSummary: '现金 ¥0 · 今日少卖 4 间房 · 口碑 -0.14★',
+        outcomeText: '好几位早到客人被迫在大堂干等一小时，点评区吐槽效率太慢。',
+        effects: {
+          unavailableRoomsToday: 4,
+          ratingDelta: -0.14,
+        },
+      },
+      {
+        id: 'cloud_housekeepers_ad',
+        label: 'C. 一键呼叫同城钟点保洁突击队支援',
+        tag: '激励视频',
+        previewSummary: '看广告破局 · 全部客房按时开售 · 口碑 +0.10★',
+        requiresAd: true,
+        adPlacement: 'event_rescue',
+        outcomeText: '专业外援 45 分钟清完所有房间，今晚打扫耗材反而更省！',
+        effects: {
+          ratingDelta: 0.1,
+          extraVcToday: -6,
+        },
+      },
+    ],
+  },
 ];
 
 const NOISE_EVENT_IDS = new Set([
