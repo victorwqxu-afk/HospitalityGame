@@ -1,0 +1,105 @@
+:root {
+  /* Blue-and-White Crisp Luxury UI Tokens */
+  --bg-stage-top: #dbeafe;
+  --bg-stage-mid: #edf4ff;
+  --bg-stage-bot: #f8fbff;
+
+  --surface-shell: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+  --surface-panel: #f1f6fd;
+  --surface-elevated: #ffffff;
+  --surface-card: #ffffff;
+  --surface-card-hover: #f0f6ff;
+
+  --border-subtle: #dbe7f6;
+  --border-strong: #bfd4ee;
+  --border-lime: rgba(37, 99, 235, 0.32);
+
+  /* Remap primary accent tokens cleanly to Royal Cobalt Blue */
+  --lime: #2563eb;
+  --lime-bright: #1d4ed8;
+  --lime-soft: rgba(37, 99, 235, 0.09);
+  --lime-glow: 0 8px 20px rgba(37, 99, 235, 0.22);
+
+  --amber: #d97706;
+  --amber-fill: #f59e0b;
+  --amber-soft: rgba(245, 158, 11, 0.12);
+
+  --cyan: #0284c7;
+  --cyan-soft: rgba(2, 132, 199, 0.11);
+
+  --coral: #dc2626;
+  --coral-soft: rgba(220, 38, 38, 0.1);
+
+  --text-primary: #0f2442;
+  --text-secondary: #475e7d;
+  --text-muted: #6c82a1;
+
+  --font-sans:
+    'PingFang SC', 'Noto Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui,
+    -apple-system, sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Roboto Mono', ui-monospace, Menlo, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-stage-bot);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+input {
+  font-family: inherit;
+}
+
+.tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.scrollbar-dark {
+  scrollbar-width: thin;
+  scrollbar-color: #bfd4ee transparent;
+}
+.scrollbar-dark::-webkit-scrollbar {
+  width: 4px;
+}
+.scrollbar-dark::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-dark::-webkit-scrollbar-thumb {
+  background-color: #bfd4ee;
+  border-radius: 9999px;
+}
+
+@keyframes panelSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.phase-enter {
+  animation: panelSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+}

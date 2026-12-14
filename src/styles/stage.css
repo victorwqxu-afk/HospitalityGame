@@ -1,0 +1,654 @@
+/* Living Boutique Hotel Stage & 60fps Animations (Blue & White Theme + Scale Expansions) */
+
+.hotel-stage {
+  position: relative;
+  margin: 8px 12px 0;
+  border-radius: var(--radius-lg);
+  border: 1px solid #bfd4ee;
+  overflow: hidden;
+  background: linear-gradient(180deg, #1d4ed8 0%, #60a5fa 58%, #dbeafe 100%);
+  min-height: 204px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: 0 6px 18px rgba(29, 78, 216, 0.14);
+}
+
+.hotel-stage.cond-concert {
+  background: linear-gradient(180deg, #172554 0%, #1d4ed8 58%, #93c5fd 100%);
+  border-color: #60a5fa;
+}
+
+.hotel-stage.cond-expo {
+  background: linear-gradient(180deg, #0c4a6e 0%, #0284c7 58%, #bae6fd 100%);
+  border-color: #38bdf8;
+}
+
+.hotel-stage.cond-weekend {
+  background: linear-gradient(180deg, #1e40af 0%, #3b82f6 58%, #dbeafe 100%);
+  border-color: #60a5fa;
+}
+
+.hotel-stage.cond-weekday_rain {
+  background: linear-gradient(180deg, #3b5978 0%, #6b8fae 58%, #d6e4f0 100%);
+  border-color: #9bb7d4;
+}
+
+.hotel-stage.cond-slump {
+  background: linear-gradient(180deg, #47688a 0%, #7aa0c4 60%, #dce8f5 100%);
+}
+
+.hotel-stage.mode-event {
+  border-color: #dc2626;
+  box-shadow:
+    0 6px 18px rgba(29, 78, 216, 0.14),
+    0 0 0 2px rgba(220, 38, 38, 0.28);
+}
+
+/* Sky FX Layer */
+.stage-sky-fx {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+@keyframes rainFall {
+  0% {
+    transform: translate3d(16px, -40px, 0) rotate(14deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(-44px, 240px, 0) rotate(14deg);
+    opacity: 0;
+  }
+}
+
+.rain-streak {
+  position: absolute;
+  top: 0;
+  width: 1.5px;
+  height: 26px;
+  background: linear-gradient(180deg, transparent, rgba(255, 255, 255, 0.85));
+  animation: rainFall 0.85s linear infinite;
+}
+
+@keyframes sweepLeft {
+  0%,
+  100% {
+    transform: rotate(-24deg);
+  }
+  50% {
+    transform: rotate(12deg);
+  }
+}
+
+@keyframes sweepRight {
+  0%,
+  100% {
+    transform: rotate(24deg);
+  }
+  50% {
+    transform: rotate(-12deg);
+  }
+}
+
+.sky-beam {
+  position: absolute;
+  bottom: 45px;
+  width: 68px;
+  height: 220px;
+  transform-origin: bottom center;
+  filter: blur(5px);
+  opacity: 0.36;
+}
+
+.sky-beam.left {
+  left: 14%;
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0.75), transparent);
+  animation: sweepLeft 3.4s ease-in-out infinite;
+}
+
+.sky-beam.right {
+  right: 14%;
+  background: linear-gradient(0deg, rgba(251, 191, 36, 0.7), transparent);
+  animation: sweepRight 3.1s ease-in-out infinite;
+}
+
+@keyframes bokehDrift {
+  0% {
+    transform: translateY(18px) scale(0.8);
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(-90px) scale(1.2);
+    opacity: 0;
+  }
+}
+
+.bokeh-dot {
+  position: absolute;
+  bottom: 30px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+  animation: bokehDrift 4.2s ease-in-out infinite;
+}
+
+/* Stage Top Floating HUD Bar */
+.stage-top-bar {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 10px 4px;
+  gap: 6px;
+}
+
+.stage-weather-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(191, 212, 238, 0.9);
+  color: var(--text-primary);
+  box-shadow: 0 2px 6px rgba(15, 36, 66, 0.14);
+}
+
+.radar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #b45309;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(15, 36, 66, 0.14);
+  transition: filter 0.15s ease;
+}
+
+.radar-btn:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+
+.radar-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+/* Skyline Row: Optional Flanking Branch Towers + Main Hotel Building */
+.stage-skyline-row {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 8px;
+  margin-top: 2px;
+}
+
+.branch-tower {
+  width: 52px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #ffffff 0%, #e8f1fd 100%);
+  border: 1.5px solid #93c5fd;
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
+  padding: 4px 5px 5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 -2px 10px rgba(15, 42, 86, 0.14);
+}
+
+.branch-label {
+  font-size: 8.5px;
+  font-weight: 800;
+  color: #1d4ed8;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.branch-windows {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
+  width: 100%;
+}
+
+.branch-win {
+  height: 10px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #60a5fa 0%, #2563eb 100%);
+  border: 1px solid #1d4ed8;
+}
+
+/* Architectural Hotel Building */
+.hotel-building-wrap {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.rooftop-strip {
+  width: 224px;
+  min-height: 20px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0 4px 3px;
+  gap: 4px;
+}
+
+.roof-sign {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px 4px 0 0;
+  background: #1d4ed8;
+  border: 1px solid #93c5fd;
+  border-bottom: 0;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(29, 78, 216, 0.35);
+}
+
+.roof-sign.gold {
+  background: #d97706;
+  border-color: #fde68a;
+}
+
+@keyframes beaconBlink {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(1.12);
+  }
+}
+
+.roof-beacon {
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fef2f2;
+  border: 1px solid #dc2626;
+  animation: beaconBlink 0.9s ease-in-out infinite;
+}
+
+.roof-lounge-lights {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+  font-size: 10px;
+  color: #fef3c7;
+  text-shadow: 0 1px 4px rgba(15, 36, 66, 0.45);
+}
+
+.hotel-facade {
+  width: 226px;
+  background: linear-gradient(180deg, #ffffff 0%, #f1f6fd 100%);
+  border: 1.5px solid #93c5fd;
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  padding: 6px 8px 5px;
+  position: relative;
+  box-shadow: 0 -2px 14px rgba(15, 42, 86, 0.15);
+}
+
+.hotel-facade.reno-lv1 {
+  border-color: #60a5fa;
+  background: linear-gradient(180deg, #ffffff 0%, #eaf3ff 100%);
+}
+
+.hotel-facade.reno-lv2 {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1.5px rgba(37, 99, 235, 0.18), 0 -2px 14px rgba(15, 42, 86, 0.18);
+}
+
+.hotel-facade.reno-lv3 {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22), 0 -4px 16px rgba(217, 119, 6, 0.22);
+}
+
+.hotel-facade.has-soundproofing {
+  box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.22);
+}
+
+.hotel-facade.is-gouge {
+  border-color: #dc2626;
+  box-shadow: 0 0 14px rgba(220, 38, 38, 0.32);
+}
+
+.rooms-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+@keyframes roomLightPop {
+  0% {
+    transform: scale(0.75);
+    filter: brightness(1.3);
+  }
+  65% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+.room-window {
+  height: 14px;
+  border-radius: 3px;
+  background: #dde8f6;
+  border: 1px solid #bdd0ea;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  position: relative;
+}
+
+.rooms-grid.compact .room-window {
+  height: 11px;
+}
+
+.rooms-grid.ultra-compact .room-window {
+  height: 9px;
+}
+
+.room-window.has-mattress {
+  border-bottom: 2px solid #93c5fd;
+}
+
+.room-window.lit-group {
+  background: linear-gradient(180deg, #22d3ee 0%, #0284c7 100%);
+  border-color: #0369a1;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.32);
+}
+
+.room-window.lit-ota {
+  background: linear-gradient(180deg, #fbbf24 0%, #d97706 100%);
+  border-color: #b45309;
+  box-shadow: 0 2px 6px rgba(217, 119, 6, 0.3);
+}
+
+.room-window.lit-member {
+  background: linear-gradient(180deg, #3b82f6 0%, #1d4ed8 100%);
+  border-color: #1e40af;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.42);
+}
+
+.room-window.just-lit {
+  animation: roomLightPop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.room-window.offline {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(220, 38, 38, 0.14),
+    rgba(220, 38, 38, 0.14) 3px,
+    #f1f5f9 3px,
+    #f1f5f9 6px
+  );
+  border-color: #fca5a5;
+}
+
+/* Ground Floor Porcelain & Navy Lobby + Western Restaurant Wing */
+.lobby-floor {
+  width: 236px;
+  height: 28px;
+  background: #e8f1fc;
+  border: 1.5px solid #93c5fd;
+  border-radius: 3px 3px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 7px;
+  position: relative;
+}
+
+.lobby-doors {
+  width: 40px;
+  height: 21px;
+  margin-top: 5px;
+  background: linear-gradient(180deg, #2563eb 0%, #1e40af 100%);
+  border: 1px solid #1d4ed8;
+  border-bottom: 0;
+  border-radius: 3px 3px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}
+
+.restaurant-wing {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  color: #b45309;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.cafe-corner {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b45309;
+  position: relative;
+}
+
+@keyframes steamRise {
+  0% {
+    transform: translateY(2px);
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(-9px);
+    opacity: 0;
+  }
+}
+
+.cafe-steam {
+  position: absolute;
+  top: -7px;
+  left: 3px;
+  font-size: 8px;
+  color: #d97706;
+  animation: steamRise 1.6s ease-in-out infinite;
+}
+
+.laundry-led {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+/* Dedicated Animated Sidewalk Above Legend Bar */
+.sidewalk-lane {
+  position: relative;
+  z-index: 4;
+  height: 18px;
+  width: 100%;
+  background: linear-gradient(180deg, #eaf2fe 0%, #f8fbff 100%);
+  border-top: 1px solid #bfdbfe;
+  overflow: hidden;
+}
+
+/* Crisp White Street Legend Footer */
+.street-strip {
+  position: relative;
+  z-index: 4;
+  height: 24px;
+  width: 100%;
+  background: #ffffff;
+  border-top: 1px solid #dbe7f6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+}
+
+@keyframes guestWalkRight {
+  0% {
+    transform: translateX(-10px);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(155px);
+    opacity: 0;
+  }
+}
+
+@keyframes guestWalkLeft {
+  0% {
+    transform: translateX(10px);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-155px);
+    opacity: 0;
+  }
+}
+
+.guest-dot {
+  position: absolute;
+  bottom: 1px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.guest-dot.from-left {
+  left: 16px;
+  animation: guestWalkRight 2.6s linear infinite;
+}
+
+.guest-dot.from-right {
+  right: 16px;
+  animation: guestWalkLeft 2.8s linear infinite;
+}
+
+.guest-dot.fast {
+  animation-duration: 1.45s;
+}
+
+/* Floating Currency / Rating Popups */
+@keyframes floatUpFade {
+  0% {
+    transform: translate(-50%, 6px) scale(0.85);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(-50%, -6px) scale(1.05);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -44px) scale(0.95);
+    opacity: 0;
+  }
+}
+
+.stage-popup {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1.5px solid currentColor;
+  box-shadow: 0 4px 10px rgba(15, 42, 86, 0.22);
+  animation: floatUpFade 1.45s ease-out forwards;
+  white-space: nowrap;
+}
+
+.stage-popup.lime {
+  color: #1d4ed8;
+}
+.stage-popup.amber {
+  color: #b45309;
+}
+.stage-popup.cyan {
+  color: #0284c7;
+}
+.stage-popup.coral {
+  color: #dc2626;
+}
+
+.stage-footer-badge {
+  position: relative;
+  z-index: 6;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.skip-sim-btn {
+  position: relative;
+  z-index: 6;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  cursor: pointer;
+}
