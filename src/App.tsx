@@ -10,6 +10,7 @@ import { OperationsDock } from './components/OperationsDock';
 import { hasSeenQuickGuide, QuickGuideModal } from './components/QuickGuideModal';
 import { TitleScreen } from './components/TitleScreen';
 import { TrendModal } from './components/TrendModal';
+import { evaluateAchievements } from './engine/achievements';
 import { estimateDecisionPreview } from './engine/economy';
 import { getNextExpansionOffer } from './engine/expansions';
 import { createTitleState, gameReducer } from './engine/gameReducer';
@@ -60,6 +61,7 @@ export function App() {
   const simTimersRef = useRef<number[]>([]);
   const lastCelebratedAuditDayRef = useRef<number>(0);
   const popupCounterRef = useRef<number>(0);
+  const unlockedAchievementIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -109,9 +111,24 @@ export function App() {
 
   useEffect(() => {
     if (state.phase === 'title') {
+      unlockedAchievementIdsRef.current = new Set();
       setSavedRun(platform.loadRun());
       setRecords(platform.loadBestRecords());
       return;
+    }
+
+    if (state.phase !== 'gameover') {
+      const newlyUnlocked = evaluateAchievements(state).filter(
+        (ach) => ach.unlocked && !unlockedAchievementIdsRef.current.has(ach.id),
+      );
+      if (newlyUnlocked.length > 0) {
+        for (const ach of newlyUnlocked) {
+          unlockedAchievementIdsRef.current.add(ach.id);
+        }
+        playUpgradeBuilt();
+        spawnPopup(`🏆 成就：${newlyUnlocked[0].title}`, 'amber', 50, 22);
+        showToast(`🏆 解锁成就：${newlyUnlocked.map((a) => a.title).join('、')}`);
+      }
     }
 
     if (state.phase === 'gameover' || state.phase === 'victory') {
@@ -131,6 +148,9 @@ export function App() {
           endingCash: report.endingCash,
           avgRevPAR: report.avgRevPAR,
           score: report.score,
+          totalWealth: report.totalWealth,
+          totalRooms: report.totalRooms,
+          branchCount: report.branchCount,
         };
         setRecords(platform.saveBestRecord(rec));
         void platform.submitLeaderboardScore(report.score, report.avgRevPAR);
@@ -139,7 +159,7 @@ export function App() {
     }
 
     platform.saveRun(state);
-  }, [state, platform]);
+  }, [state, platform, spawnPopup, showToast]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -200,6 +220,7 @@ export function App() {
     setIsSimulating(false);
     lastCelebratedAuditDayRef.current = 0;
     recordedEndSeedRef.current = null;
+    unlockedAchievementIdsRef.current = new Set();
     platform.clearRun();
     playTick();
     dispatch({ type: 'START_NEW_GAME' });
@@ -214,6 +235,11 @@ export function App() {
     setIsSimulating(false);
     lastCelebratedAuditDayRef.current = savedRun.lastAudit?.day ?? 0;
     recordedEndSeedRef.current = null;
+    unlockedAchievementIdsRef.current = new Set(
+      evaluateAchievements(savedRun)
+        .filter((a) => a.unlocked)
+        .map((a) => a.id),
+    );
     playTick();
     dispatch({ type: 'LOAD_SAVED_GAME', state: savedRun });
   };

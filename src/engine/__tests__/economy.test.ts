@@ -1,3 +1,4 @@
+import { evaluateAchievements } from '../achievements';
 import { describe, expect, it } from 'vitest';
 import {
   DAY15_RENT_AMOUNT,
@@ -401,5 +402,53 @@ describe('Hospitality Economy & State Machine', () => {
       expect(Number.isFinite(res.dayEffects.eventCashDelta)).toBe(true);
       expect(Number.isFinite(res.dayEffects.ratingDelta)).toBe(true);
     }
+  });
+
+  it('evaluates all 8 hotel milestone achievements accurately', () => {
+    const fresh = createInitialGameState(9001);
+    const freshAchs = evaluateAchievements(fresh);
+    expect(freshAchs).toHaveLength(8);
+    expect(freshAchs.every((a) => !a.unlocked)).toBe(true);
+
+    const { audit: baseAudit } = simulateDaySettlement(fresh, {
+      adr: 300,
+      otaQuota: 30,
+      acceptGroup: false,
+    });
+
+    const masterState = {
+      ...fresh,
+      renovationLevel: 2,
+      restaurantLevel: 1,
+      branchCount: 1,
+      history: [
+        {
+          ...baseAudit,
+          day: 10,
+          occ: 1,
+          memberSold: 12,
+          operatingProfit: 11200,
+          eventResolution: {
+            eventId: 'milestone_day10_pass',
+            eventTitle: '第10日检查过关',
+            choiceId: 'badge',
+            choiceLabel: 'A',
+            usedAd: false,
+            outcomeText: '过关',
+            cashDelta: 0,
+            ratingDelta: 0.15,
+            summaryTags: [],
+          },
+        },
+        {
+          ...baseAudit,
+          day: 15,
+          endingCash: 3200,
+        },
+      ],
+    };
+
+    const masterAchs = evaluateAchievements(masterState);
+    expect(masterAchs.every((a) => a.unlocked)).toBe(true);
   });
 });

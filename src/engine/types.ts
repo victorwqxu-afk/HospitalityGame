@@ -305,4 +305,7 @@ export interface HallOfFameRecord {
   endingCash: number;
   avgRevPAR: number;
   score: number;
+  totalWealth?: number;
+  totalRooms?: number;
+  branchCount?: number;
 }

@@ -1,3 +1,4 @@
+import { evaluateAchievements } from '../engine/achievements';
 import { buildFinalReport } from '../engine/grading';
 import type { GameState } from '../engine/types';
 import { SparklineChart } from './SparklineChart';
@@ -18,6 +19,8 @@ export function FinalReport({
   onOpenLeaderboard,
 }: FinalReportProps) {
   const report = buildFinalReport(state);
+  const achievements = evaluateAchievements(state);
+  const unlockedCount = achievements.filter((a) => a.unlocked).length;
   const isLimeSeal = report.grade === 'S' || report.grade === 'A' || report.grade === 'B';
 
   return (
@@ -122,6 +125,28 @@ export function FinalReport({
             <p key={i} style={{ margin: 0, fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               • {line}
             </p>
+          ))}
+        </div>
+      </article>
+
+      <article className="glass-card">
+        <div className="card-row-between" style={{ marginBottom: '6px' }}>
+          <span className="kicker">🏆 经营成就徽章</span>
+          <span className="pill lime tabular">
+            {unlockedCount}/{achievements.length}
+          </span>
+        </div>
+        <div className="ach-grid">
+          {achievements.map((ach) => (
+            <div key={ach.id} className={`ach-badge ${ach.unlocked ? 'unlocked' : ''}`}>
+              <span style={{ fontSize: '15px', lineHeight: 1.1 }}>{ach.icon}</span>
+              <div>
+                <div className="ach-title">
+                  {ach.title} {ach.unlocked ? '✓' : ''}
+                </div>
+                <div className="ach-cond">{ach.conditionText}</div>
+              </div>
+            </div>
           ))}
         </div>
       </article>

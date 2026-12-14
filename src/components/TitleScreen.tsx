@@ -171,9 +171,12 @@ export function TitleScreen({
               <div key={rec.id} className="forecast-row">
                 <span style={{ color: 'var(--text-primary)' }}>
                   <strong className="tabular" style={{ color: 'var(--lime-bright)' }}>#{idx + 1}</strong> [{rec.grade}] {rec.title}
+                  {rec.totalRooms ? ` · ${rec.totalRooms}间` : ''}
+                  {rec.branchCount ? `·${rec.branchCount}分店` : ''}
                 </span>
                 <span className="tabular" style={{ fontWeight: 700, color: 'var(--lime-bright)' }}>
-                  ¥{rec.endingCash.toLocaleString()}
+                  {rec.totalWealth != null ? '总资产 ' : ''}
+                  ¥{(rec.totalWealth ?? rec.endingCash).toLocaleString()}
                 </span>
               </div>
             ))}

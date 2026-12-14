@@ -1,4 +1,5 @@
 import { DAY15_RENT_AMOUNT } from '../engine/constants';
+import { evaluateAchievements } from '../engine/achievements';
 import { getHotelAssetValuation, getTotalRooms } from '../engine/expansions';
 import type { GameState } from '../engine/types';
 import { SparklineChart } from './SparklineChart';
@@ -12,6 +13,8 @@ export function TrendModal({ state, onClose }: TrendModalProps) {
   const recentHistory = state.history.slice(-5).reverse();
   const assetVal = getHotelAssetValuation(state);
   const totalRooms = getTotalRooms(state);
+  const achievements = evaluateAchievements(state);
+  const unlockedCount = achievements.filter((a) => a.unlocked).length;
 
   const hasComplianceUpgrade =
     state.ownedUpgrades.length >= 1 ||
@@ -107,6 +110,29 @@ export function TrendModal({ state, onClose }: TrendModalProps) {
             </table>
           </div>
         )}
+
+        {/* 8 Achievements Wall */}
+        <div>
+          <div className="card-row-between" style={{ marginBottom: '5px' }}>
+            <span className="kicker">🏆 经营成就墙</span>
+            <span className="pill lime tabular">
+              {unlockedCount}/{achievements.length}
+            </span>
+          </div>
+          <div className="ach-grid">
+            {achievements.map((ach) => (
+              <div key={ach.id} className={`ach-badge ${ach.unlocked ? 'unlocked' : ''}`}>
+                <span style={{ fontSize: '15px', lineHeight: 1.1 }}>{ach.icon}</span>
+                <div>
+                  <div className="ach-title">
+                    {ach.title} {ach.unlocked ? '✓' : ''}
+                  </div>
+                  <div className="ach-cond">{ach.conditionText}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
 
         <button
           id="close-trend-btn"
