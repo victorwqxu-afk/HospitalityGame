@@ -7,6 +7,7 @@ import {
   MIN_FAIR_PRICE_ANCHOR,
   MIN_VC_PER_ROOM,
   OTA_COMMISSION_RATE,
+  STAFFING_MODES,
 } from './constants';
 import {
   getExpansionBonuses,
@@ -22,6 +23,7 @@ import type {
   GameState,
   MarketConditionConfig,
   RatingReason,
+  StaffingMode,
   UpgradeId,
 } from './types';
 import { UPGRADES } from './upgrades';
@@ -228,6 +230,8 @@ export interface DecisionForecastPreview {
   marketFairPrice: number;
   adrCeiling: number;
   effectiveAdr: number;
+  staffMode: StaffingMode;
+  staffCostDelta: number;
   availableRooms: number;
   groupRooms: number;
   otaCap: number;
@@ -272,6 +276,15 @@ export function estimateDecisionPreview(
   const totalRooms = Math.max(1, getTotalRooms(state));
   const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : 3.3;
   const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
+
+  const staffMode: StaffingMode =
+    decision.staffMode === 'lean' ||
+    decision.staffMode === 'standard' ||
+    decision.staffMode === 'premium'
+      ? decision.staffMode
+      : 'standard';
+  const staffCostDelta = STAFFING_MODES[staffMode].fcDelta;
+  const staffGougeBonus = staffMode === 'premium' ? 0.06 : 0;
 
   const marketFairPrice = Math.max(1, getMarketFairPrice(state, daySchedule));
   const adrCeiling = getEffectiveAdrCeiling(state, daySchedule);
@@ -325,7 +338,7 @@ export function estimateDecisionPreview(
       INITIAL_VC_PER_ROOM - upg.vcReduction + buff.vcDelta,
     );
     const vc = totalSold * effectiveVc;
-    const fc = Math.max(0, INITIAL_FC_PER_DAY + exp.extraFc + buff.fcDelta);
+    const fc = Math.max(0, INITIAL_FC_PER_DAY + exp.extraFc + staffCostDelta + buff.fcDelta);
     const profit = Math.round(
       groupRev + otaRev + memberRev - commission + restaurantProfit + branchProfit - vc - fc,
     );
@@ -340,6 +353,8 @@ export function estimateDecisionPreview(
     marketFairPrice,
     adrCeiling,
     effectiveAdr,
+    staffMode,
+    staffCostDelta,
     availableRooms,
     groupRooms,
     otaCap,
@@ -355,7 +370,12 @@ export function estimateDecisionPreview(
     estRestaurantLow: Math.min(low.restaurantProfit, high.restaurantProfit),
     estRestaurantHigh: Math.max(low.restaurantProfit, high.restaurantProfit),
     estBranchProfit: branchProfit,
-    risk: getPricingRiskTag(effectiveAdr, marketFairPrice, condition, exp.gougeBonus),
+    risk: getPricingRiskTag(
+      effectiveAdr,
+      marketFairPrice,
+      condition,
+      exp.gougeBonus + staffGougeBonus,
+    ),
   };
 }
 
@@ -465,6 +485,15 @@ export function simulateDaySettlement(
   const commission = Math.round(otaRevenue * effectiveCommRate);
   const commissionSavedByMembers = Math.round(memberRevenue * effectiveCommRate);
 
+  const staffMode: StaffingMode =
+    decision.staffMode === 'lean' ||
+    decision.staffMode === 'standard' ||
+    decision.staffMode === 'premium'
+      ? decision.staffMode
+      : 'standard';
+  const staffCostDelta = STAFFING_MODES[staffMode].fcDelta;
+  const staffGougeBonus = staffMode === 'premium' ? 0.06 : 0;
+
   const restaurantProfit = Math.round(roomsSold * exp.restaurantProfitPerRoom);
   const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, safeRating);
 
@@ -475,7 +504,7 @@ export function simulateDaySettlement(
   const vc = (roomsSold + compedRooms) * effectiveVcPerRoom;
   const fc = Math.max(
     0,
-    INITIAL_FC_PER_DAY + exp.extraFc + buff.fcDelta + eventEffects.extraFcToday,
+    INITIAL_FC_PER_DAY + exp.extraFc + staffCostDelta + buff.fcDelta + eventEffects.extraFcToday,
   );
 
   const operatingProfit = Math.round(
@@ -493,7 +522,7 @@ export function simulateDaySettlement(
     safeFairAnchor + eventEffects.fairPricePermanentDelta,
   );
 
-  const effectiveGouge = condition.gougeThreshold + exp.gougeBonus;
+  const effectiveGouge = condition.gougeThreshold + exp.gougeBonus + staffGougeBonus;
 
   if (effectiveAdr < marketFairPrice * 0.85 && otaSold + memberSold > 0) {
     ratingBreakdown.push({ label: '低价招揽拉低客群体验', delta: -0.08 });
@@ -515,6 +544,12 @@ export function simulateDaySettlement(
 
   if (groupSold > 0 && !upg.immuneNoise) {
     ratingBreakdown.push({ label: '团队客人夜间略喧哗影响评分', delta: -0.04 });
+  }
+
+  if (staffMode === 'lean' && occ >= 0.72) {
+    ratingBreakdown.push({ label: '精简班次满房保洁忙不过来', delta: -0.08 });
+  } else if (staffMode === 'premium' && roomsSold >= 14) {
+    ratingBreakdown.push({ label: '金牌管家细致服务获好评', delta: 0.05 });
   }
 
   const passiveRatingGain = upg.dailyRatingBonus + exp.dailyRatingBonus;
@@ -554,11 +589,17 @@ export function simulateDaySettlement(
   const actualRatingDelta = Math.round((nextRating - safeRating) * 100) / 100;
 
   let memberPoolDelta = eventEffects.memberPoolDelta;
-  if (otaSold > 0 && nextRating >= 3.7) {
-    const baseConversion = 0.035 + (nextRating - 3.7) * 0.02;
-    const totalConvRate =
-      baseConversion + upg.memberConversionBonus + exp.memberConvBonus + buff.conversionRateBonus;
-    memberPoolDelta += otaSold * totalConvRate;
+  const staffConvBonus = staffMode === 'premium' && roomsSold >= 14 ? 0.06 : 0;
+  if (otaSold > 0 && (nextRating >= 3.7 || staffConvBonus > 0)) {
+    const basePart =
+      nextRating >= 3.7
+        ? 0.035 +
+          (nextRating - 3.7) * 0.02 +
+          upg.memberConversionBonus +
+          exp.memberConvBonus +
+          buff.conversionRateBonus
+        : 0;
+    memberPoolDelta += otaSold * (basePart + staffConvBonus);
   }
   if (nextRating < 3.0) {
     memberPoolDelta -= 0.6;
@@ -579,6 +620,8 @@ export function simulateDaySettlement(
     roomsSold >= totalRooms - 2
   ) {
     coachingTip = `今天客流很旺，7折团单占用了 ${groupSold} 间高价房，少赚了不少散客钱。`;
+  } else if (staffMode === 'lean' && occ >= 0.72) {
+    coachingTip = `今天入住率达 ${Math.round(occ * 100)}%，精简班次保洁忙不过来扣了口碑；人多时切回「标准」或「管家」更划算！`;
   }
 
   const audit: DailyAuditResult = {
@@ -587,6 +630,8 @@ export function simulateDaySettlement(
     marketFairPrice,
     adr: effectiveAdr,
     otaQuota: effectiveOtaQuota,
+    staffMode,
+    staffCostDelta,
     totalRooms,
     availableRooms,
     groupSold,

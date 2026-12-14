@@ -169,10 +169,13 @@ export interface EventResolution {
   summaryTags: string[];
 }
 
+export type StaffingMode = 'lean' | 'standard' | 'premium';
+
 export interface DailyDecision {
   adr: number;
   otaQuota: number;
   acceptGroup: boolean;
+  staffMode?: StaffingMode;
 }
 
 export interface RatingReason {
@@ -192,6 +195,8 @@ export interface DailyAuditResult {
   marketFairPrice: number;
   adr: number;
   otaQuota: number;
+  staffMode: StaffingMode;
+  staffCostDelta: number;
   totalRooms: number;
   availableRooms: number;
   groupSold: number;

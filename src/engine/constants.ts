@@ -1,4 +1,4 @@
-import type { MarketConditionConfig, MarketConditionId } from './types';
+import type { MarketConditionConfig, MarketConditionId, StaffingMode } from './types';
 
 export const TOTAL_ROOMS = 30;
 export const MAX_DAYS = 30;
@@ -29,6 +29,48 @@ export const BRIDGE_LOAN_CASH_THRESHOLD = 8000;
 
 export const FORECAST_RADAR_COOLDOWN_DAYS = 3;
 export const FORECAST_RADAR_LOOKAHEAD_DAYS = 3;
+
+export interface StaffingModeConfig {
+  id: StaffingMode;
+  label: string;
+  icon: string;
+  fcDelta: number;
+  shortTag: string;
+  shortHint: string;
+}
+
+export const STAFFING_MODES: Record<StaffingMode, StaffingModeConfig> = {
+  lean: {
+    id: 'lean',
+    label: '精简省钱',
+    icon: '🧹',
+    fcDelta: -450,
+    shortTag: '-¥450',
+    shortHint: '日工资省 ¥450；入住率 ≥72% 保洁忙不过来会掉口碑',
+  },
+  standard: {
+    id: 'standard',
+    label: '标准班次',
+    icon: '👔',
+    fcDelta: 0,
+    shortTag: '标准',
+    shortHint: '正常人手配置，成本和口碑最稳妥',
+  },
+  premium: {
+    id: 'premium',
+    label: '金牌管家',
+    icon: '🌟',
+    fcDelta: 550,
+    shortTag: '+¥550',
+    shortHint: '多花 ¥550；售出 ≥14 间时口碑 +0.05★、转老客 +6% 且更抗涨价',
+  },
+};
+
+export const STAFFING_MODE_LIST: StaffingModeConfig[] = [
+  STAFFING_MODES.lean,
+  STAFFING_MODES.standard,
+  STAFFING_MODES.premium,
+];
 
 export const WEEKDAY_LABELS = [
   '周一',

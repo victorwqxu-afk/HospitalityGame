@@ -81,6 +81,7 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
     adr,
     otaQuota,
     acceptGroup: defaultAcceptGroup,
+    staffMode: 'standard',
   };
 }
 
@@ -110,6 +111,7 @@ export function createInitialGameState(seed = Date.now() & 0x7fffffff): GameStat
       adr: INITIAL_FAIR_PRICE,
       otaQuota: TOTAL_ROOMS,
       acceptGroup: false,
+      staffMode: 'standard',
     },
     currentEvent: null,
     lastEventResolution: null,
@@ -206,6 +208,13 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
       merged.adr = clamp(merged.adr, MIN_ADR, adrCeiling);
       merged.otaQuota = clamp(merged.otaQuota, 0, maxOta);
+      if (
+        merged.staffMode !== 'lean' &&
+        merged.staffMode !== 'standard' &&
+        merged.staffMode !== 'premium'
+      ) {
+        merged.staffMode = 'standard';
+      }
 
       return {
         ...state,

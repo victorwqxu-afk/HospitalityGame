@@ -76,6 +76,12 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       ? Math.max(0, Math.min(maxRooms, Math.round(rawDecision.otaQuota)))
       : maxRooms;
   const acceptGroup = Boolean(rawDecision?.acceptGroup);
+  const staffMode =
+    rawDecision?.staffMode === 'lean' ||
+    rawDecision?.staffMode === 'standard' ||
+    rawDecision?.staffMode === 'premium'
+      ? rawDecision.staffMode
+      : 'standard';
 
   return {
     ...(parsed as GameState),
@@ -104,6 +110,7 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       adr,
       otaQuota,
       acceptGroup,
+      staffMode,
     },
   };
 }

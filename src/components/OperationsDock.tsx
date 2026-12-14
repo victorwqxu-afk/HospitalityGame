@@ -3,6 +3,8 @@ import {
   MAX_ADR,
   MILESTONE_INFO,
   MIN_ADR,
+  STAFFING_MODE_LIST,
+  STAFFING_MODES,
 } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
 import type { DailyDecision, GameState } from '../engine/types';
@@ -277,6 +279,53 @@ export function OperationsDock({
           >
             不给平台
           </button>
+        </div>
+      </div>
+
+      {/* Compact Daily Staffing Mode Control */}
+      <div
+        className="glass-card"
+        style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '8px 10px' }}
+      >
+        <div className="card-row-between">
+          <span className="kicker">今日员工排班</span>
+          <span
+            style={{
+              fontSize: '10.5px',
+              fontWeight: 600,
+              color:
+                preview.staffMode === 'lean' && preview.estOccHigh >= 0.72
+                  ? '#b45309'
+                  : preview.staffMode === 'premium'
+                    ? 'var(--lime-bright)'
+                    : 'var(--text-muted)',
+            }}
+          >
+            {preview.staffMode === 'lean' && preview.estOccHigh >= 0.72
+              ? '⚠️ 住满72%易忙不过来'
+              : STAFFING_MODES[preview.staffMode].shortHint}
+          </span>
+        </div>
+        <div className="preset-row">
+          {STAFFING_MODE_LIST.map((mode) => (
+            <button
+              key={mode.id}
+              id={`staff-mode-${mode.id}`}
+              type="button"
+              className={`preset-btn ${preview.staffMode === mode.id ? 'active' : ''}`}
+              onClick={() => {
+                playTick();
+                onUpdateDecision({ staffMode: mode.id });
+              }}
+            >
+              {mode.icon}{' '}
+              {mode.id === 'lean'
+                ? '精简 -¥450'
+                : mode.id === 'standard'
+                  ? '标准班次'
+                  : '管家 +¥550'}
+            </button>
+          ))}
         </div>
       </div>
 

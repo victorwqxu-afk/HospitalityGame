@@ -12,6 +12,7 @@ import type {
   ExpansionActionId,
   FinalGrade,
   GameState,
+  StaffingMode,
   UpgradeId,
 } from '../src/engine/types';
 
@@ -69,6 +70,7 @@ function decideForPersona(persona: Persona, state: GameState): void {
       adr: Math.min(adrCeiling, 300),
       otaQuota: totalRooms,
       acceptGroup: false,
+      staffMode: 'standard',
     };
     return;
   }
@@ -94,12 +96,14 @@ function decideForPersona(persona: Persona, state: GameState): void {
       adr: Math.min(adrCeiling, targetAdr),
       otaQuota,
       acceptGroup,
+      staffMode: 'standard',
     };
     return;
   }
 
-  // Optimal persona: dynamic yield search over candidate ADR + OTA quota + group flag
+  // Optimal persona: dynamic yield search over candidate ADR + OTA quota + group flag + staffMode
   const groupOptions = schedule.groupOffer ? [false, true] : [false];
+  const staffOptions: StaffingMode[] = ['lean', 'standard', 'premium'];
   let bestScore = -Infinity;
   let bestDecision = state.currentDecision;
 
@@ -107,22 +111,24 @@ function decideForPersona(persona: Persona, state: GameState): void {
     const groupRooms = acceptGroup && schedule.groupOffer ? schedule.groupOffer.rooms : 0;
     const rem = Math.max(0, totalRooms - groupRooms);
 
-    for (let mult = 0.9; mult <= Math.min(1.55, condition.gougeThreshold - 0.05); mult += 0.08) {
-      const adr = Math.min(
-        adrCeiling,
-        Math.max(180, Math.round((marketFair * mult) / 10) * 10),
-      );
-      const candidateQuotas = [rem, Math.max(0, rem - Math.round(state.memberPool))];
+    for (const staffMode of staffOptions) {
+      for (let mult = 0.9; mult <= Math.min(1.55, condition.gougeThreshold - 0.05); mult += 0.08) {
+        const adr = Math.min(
+          adrCeiling,
+          Math.max(180, Math.round((marketFair * mult) / 10) * 10),
+        );
+        const candidateQuotas = [rem, Math.max(0, rem - Math.round(state.memberPool))];
 
-      for (const otaQuota of candidateQuotas) {
-        const res = simulateDaySettlement(state, { adr, otaQuota, acceptGroup });
-        const strategicScore =
-          res.audit.operatingProfit +
-          res.audit.ratingDelta * 1200 +
-          res.audit.memberPoolDelta * 140;
-        if (strategicScore > bestScore) {
-          bestScore = strategicScore;
-          bestDecision = { adr, otaQuota, acceptGroup };
+        for (const otaQuota of candidateQuotas) {
+          const res = simulateDaySettlement(state, { adr, otaQuota, acceptGroup, staffMode });
+          const strategicScore =
+            res.audit.operatingProfit +
+            res.audit.ratingDelta * 1200 +
+            res.audit.memberPoolDelta * 140;
+          if (strategicScore > bestScore) {
+            bestScore = strategicScore;
+            bestDecision = { adr, otaQuota, acceptGroup, staffMode };
+          }
         }
       }
     }

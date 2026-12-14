@@ -284,4 +284,63 @@ describe('Hospitality Economy & State Machine', () => {
     expect(Number.isFinite(audit.operatingProfit)).toBe(true);
     expect(Number.isFinite(nextCash)).toBe(true);
   });
+
+  it('models lean vs standard vs premium staffing trade-offs accurately', () => {
+    const offPeakState = {
+      ...createInitialGameState(404),
+      day: 1,
+      rating: 3.3,
+    };
+    const std = simulateDaySettlement(offPeakState, {
+      adr: 300,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'standard',
+    });
+    const lean = simulateDaySettlement(offPeakState, {
+      adr: 300,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'lean',
+    });
+    expect(std.audit.occ).toBeLessThan(0.72);
+    expect(lean.audit.fc).toBe(std.audit.fc - 450);
+    expect(lean.audit.staffCostDelta).toBe(-450);
+    expect(lean.audit.ratingDelta).toBe(std.audit.ratingDelta);
+
+    // High occupancy peak day: lean triggers housekeeping penalty while premium adds rating & conversion
+    const peakState = {
+      ...createInitialGameState(2026),
+      day: 26, // concert night
+      rating: 4.0,
+      memberPool: 10,
+      ownedUpgrades: ['mattress', 'smart_laundry'] as Array<'mattress' | 'smart_laundry'>,
+    };
+    const peakStd = simulateDaySettlement(peakState, {
+      adr: 400,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'standard',
+    });
+    const peakLean = simulateDaySettlement(peakState, {
+      adr: 400,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'lean',
+    });
+    const peakPremium = simulateDaySettlement(peakState, {
+      adr: 400,
+      otaQuota: 30,
+      acceptGroup: false,
+      staffMode: 'premium',
+    });
+
+    expect(peakLean.audit.occ).toBeGreaterThanOrEqual(0.72);
+    expect(peakLean.audit.ratingBreakdown.some((r) => r.label.includes('精简'))).toBe(true);
+    expect(peakLean.audit.ratingDelta).toBeLessThan(peakStd.audit.ratingDelta);
+
+    expect(peakPremium.audit.fc).toBe(peakStd.audit.fc + 550);
+    expect(peakPremium.audit.ratingBreakdown.some((r) => r.label.includes('金牌管家'))).toBe(true);
+    expect(peakPremium.audit.memberPoolDelta).toBeGreaterThan(peakStd.audit.memberPoolDelta);
+  });
 });

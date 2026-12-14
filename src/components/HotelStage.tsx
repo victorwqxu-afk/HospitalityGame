@@ -382,9 +382,16 @@ export function HotelStage({
             营业演出中 · 跳过 ⏭
           </button>
         ) : (
-          <span className="stage-footer-badge tabular">
-            {mode === 'audit' && audit ? `房均 ¥${audit.revPAR}` : `房价 ¥${preview.effectiveAdr}`}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', zIndex: 5 }}>
+            {preview.staffMode !== 'standard' && mode !== 'audit' && (
+              <span className="stage-footer-badge">
+                {preview.staffMode === 'lean' ? '🧹精简' : '🌟管家'}
+              </span>
+            )}
+            <span className="stage-footer-badge tabular">
+              {mode === 'audit' && audit ? `房均 ¥${audit.revPAR}` : `房价 ¥${preview.effectiveAdr}`}
+            </span>
+          </div>
         )}
       </div>
 

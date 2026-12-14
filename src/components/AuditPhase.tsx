@@ -116,6 +116,11 @@ export function AuditPhase({
                 回头客 {audit.memberPoolDelta >= 0 ? '+' : ''}
                 {audit.memberPoolDelta.toFixed(1)}
               </span>
+              {audit.staffMode !== 'standard' && (
+                <span className={`pill tabular ${audit.staffMode === 'lean' ? 'amber' : 'lime'}`}>
+                  {audit.staffMode === 'lean' ? '🧹 精简省¥450' : '🌟 金牌管家'}
+                </span>
+              )}
               {audit.restaurantProfit > 0 && (
                 <span className="pill amber tabular">
                   🍽️ 西餐厅 +¥{audit.restaurantProfit.toLocaleString()}
@@ -193,7 +198,12 @@ export function AuditPhase({
                   <td style={{ color: 'var(--coral)' }}>-¥{audit.commission.toLocaleString()}</td>
                 </tr>
                 <tr>
-                  <td>－ 打扫耗材 + 房租工资</td>
+                  <td>
+                    － 打扫耗材 + 房租工资
+                    {audit.staffCostDelta !== 0
+                      ? `（${audit.staffMode === 'lean' ? '精简省¥450' : '管家+¥550'}）`
+                      : ''}
+                  </td>
                   <td>-¥{(audit.vc + audit.fc).toLocaleString()}</td>
                 </tr>
                 {audit.restaurantProfit > 0 && (
