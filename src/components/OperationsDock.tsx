@@ -360,32 +360,6 @@ export function OperationsDock({
             {Math.round(preview.estOccLow * 100)}% ~ {Math.round(preview.estOccHigh * 100)}%
           </div>
         </div>
-        <div style={{ textAlign: 'right' }}>
-          <div className="hud-label">预计今日净赚</div>
-          <div
-            className="tabular"
-            style={{
-              fontSize: '13px',
-              fontWeight: 800,
-              color:
-                preview.estProfitHigh < 0
-                  ? 'var(--coral)'
-                  : preview.estProfitLow >= 0
-                    ? 'var(--lime-bright)'
-                    : 'var(--text-primary)',
-            }}
-          >
-            {preview.estProfitLow >= 0 ? '+' : ''}¥{preview.estProfitLow.toLocaleString()} ~{' '}
-            {preview.estProfitHigh >= 0 ? '+' : ''}¥{preview.estProfitHigh.toLocaleString()}
-          </div>
-          {(preview.estRestaurantHigh > 0 || preview.estBranchProfit > 0) && (
-            <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
-              含{preview.estRestaurantHigh > 0 ? '西餐厅' : ''}
-              {preview.estRestaurantHigh > 0 && preview.estBranchProfit > 0 ? '与' : ''}
-              {preview.estBranchProfit > 0 ? '分店' : ''}收益
-            </div>
-          )}
-        </div>
       </div>
 
       {state.day === 1 && (
@@ -397,7 +371,7 @@ export function OperationsDock({
             fontWeight: 600,
           }}
         >
-          💡 小贴士：试着滑动房间价格看预计净赚变化，满意后点开店营业
+          💡 小贴士：试着滑动房间价格看预计入住率变化，满意后点开店营业
         </div>
       )}
 
