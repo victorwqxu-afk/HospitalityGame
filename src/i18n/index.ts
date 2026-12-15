@@ -7,20 +7,20 @@ export function pickText(text: LocalizedText, lang: Language): string {
 }
 
 export const UI_TEXT = {
-  appTitle: { zh: 'RevPAR Tycoon · 栖梧公馆', en: 'RevPAR Tycoon' },
-  appSubtitle: { zh: '精品酒店经营与无尽通胀求生', en: 'Boutique Hotel Sim & Endless Inflation Survival' },
+  appTitle: { zh: '栖梧公馆', en: 'RevPAR Tycoon' },
+  appSubtitle: { zh: '精品酒店经营模拟', en: 'Boutique Hotel Sim' },
   langSwitch: { zh: 'EN', en: '中文' },
 
   // Wizard Steps
-  step1Short: { zh: '1. 选剧本', en: '1. Scenario' },
-  step2Short: { zh: '2. 选店长', en: '2. Persona' },
-  step3Short: { zh: '3. 定难度', en: '3. Difficulty' },
+  step1Short: { zh: '1 剧本', en: '1 Scenario' },
+  step2Short: { zh: '2 店长', en: '2 Manager' },
+  step3Short: { zh: '3 难度', en: '3 Difficulty' },
   step1Heading: { zh: '选择接手门店剧本', en: 'Choose Your Hotel Scenario' },
   step2Heading: { zh: '选择开局店长人设', en: 'Choose Your Manager Persona' },
   step3Heading: { zh: '选择经营难度并开业', en: 'Select Difficulty & Launch' },
   nextStep: { zh: '下一步 →', en: 'Next →' },
   prevStep: { zh: '← 上一步', en: '← Back' },
-  launchHotel: { zh: '接管酒店 · 开业大吉 →', en: 'Take Over Hotel · Open Now →' },
+  launchHotel: { zh: '开业', en: 'Open Hotel' },
   continueSaved: { zh: '继续存档', en: 'Continue Save' },
   unlockAllTestOn: { zh: '全剧本测试：已开启', en: 'Test Unlock All: ON' },
   unlockAllTestOff: { zh: '一键解锁全剧本（测试）', en: 'Unlock All Scenarios (Test)' },
@@ -36,14 +36,14 @@ export const UI_TEXT = {
   // Masthead
   quarterPill: { zh: 'Q', en: 'Q' },
   inflationShort: { zh: '租金通胀', en: 'Rent Inflation' },
-  cashLabel: { zh: '账面现金', en: 'Cash' },
-  ratingLabel: { zh: '口碑评分', en: 'Rating' },
-  facilityLabel: { zh: '设施新旧', en: 'Facility' },
-  membersLabel: { zh: '自有会员', en: 'Members' },
+  cashLabel: { zh: '现金', en: 'Cash' },
+  ratingLabel: { zh: '口碑', en: 'Rating' },
+  facilityLabel: { zh: '设施', en: 'Facility' },
+  membersLabel: { zh: '会员', en: 'Members' },
   retireEndlessBtn: { zh: '主动退休', en: 'Retire' },
   cycleMilestone10: { zh: 'D10 账单', en: 'D10 Bill' },
   cycleMilestone20: { zh: 'D20 账单', en: 'D20 Bill' },
-  cycleMilestone25: { zh: 'D25 旺季峰会', en: 'D25 Peak' },
+  cycleMilestone25: { zh: 'D25 旺季', en: 'D25 Peak' },
 
   // Weather
   weatherLabels: {
@@ -54,9 +54,9 @@ export const UI_TEXT = {
   },
 
   // Operations Dock
-  roomPriceLabel: { zh: '今日房间定价 (ADR)', en: 'Room Rate (ADR)' },
-  snapFairPrice: { zh: '贴合参考价', en: 'Match Fair Rate' },
-  otaQuotaLabel: { zh: 'OTA 平台放房配额', en: 'OTA Room Quota' },
+  roomPriceLabel: { zh: '房价', en: 'Rate' },
+  snapFairPrice: { zh: '参考价', en: 'Fair' },
+  otaQuotaLabel: { zh: '平台放房', en: 'OTA Quota' },
   otaQuotaAllocated: { zh: '平台', en: 'OTA' },
   otaQuotaMembers: { zh: '留给直订与散客', en: 'Direct & Walk-in' },
   tycoonOtaNotice: {
@@ -66,38 +66,38 @@ export const UI_TEXT = {
   presetAllOta: { zh: '全放平台', en: 'Max OTA' },
   presetBalanced: { zh: '留房给会员', en: 'Reserve Members' },
   presetPrivateOnly: { zh: '全留直订', en: 'Direct Only' },
-  groupOfferTitle: { zh: '协议团单邀约', en: 'Corporate / Group Offer' },
+  groupOfferTitle: { zh: '团单', en: 'Group' },
   groupDecline: { zh: '婉拒', en: 'Decline' },
   groupAccept: { zh: '接团', en: 'Accept' },
-  staffingTitle: { zh: '今日员工排班', en: 'Daily Staffing' },
-  expectedOccupancyTitle: { zh: '预计入住率', en: 'Expected Occupancy' },
+  staffingTitle: { zh: '排班', en: 'Staffing' },
+  expectedOccupancyTitle: { zh: '预计入住', en: 'Expected Occ' },
   day1Tip: {
     zh: '💡 提示：调整房价和配额观察预计入住率变化，满意后开店迎客',
     en: '💡 Tip: Tune ADR and channel quota to see Expected Occupancy before opening',
   },
-  openBusinessBtn: { zh: '▶ 开店营业 · 迎接今晚客流', en: '▶ Open for Tonight’s Check-Ins' },
+  openBusinessBtn: { zh: '开店营业', en: 'Open Tonight' },
 
   // Event & Result Phase
   eventChoicesAria: { zh: '事件应对选择', en: 'Event Choices' },
-  eventOutcomeHeading: { zh: '事件结果反馈', en: 'Event Outcome' },
-  proceedToAuditBtn: { zh: '确认结果 · 查看夜审报表 →', en: 'Continue to Night Audit →' },
+  eventOutcomeHeading: { zh: '处理结果', en: 'Outcome' },
+  proceedToAuditBtn: { zh: '查看夜审', en: 'Night Audit' },
   immunityTriggeredBanner: {
     zh: '🛡️ 前 OTA 资深 BD 免死金牌生效：已自动抵消本次平台限流惩罚！',
     en: '🛡️ Ex-OTA BD Immunity Activated: Blocked the OTA traffic throttle penalty!',
   },
 
   // Audit Phase
-  nightSummaryTitle: { zh: '第 {day} 夜结算净变动', en: 'Night {day} Net Cash Change' },
+  nightSummaryTitle: { zh: '第 {day} 夜', en: 'Night {day}' },
   revparLabel: { zh: 'RevPAR', en: 'RevPAR' },
-  toggleLedgerShow: { zh: '展开财务明细账单 ▾', en: 'Show Financial Ledger ▾' },
-  toggleLedgerHide: { zh: '收起财务明细账单 ▴', en: 'Hide Financial Ledger ▴' },
-  nightReviewsTitle: { zh: '💬 今夜住客评价（可回复提口碑）', en: '💬 Tonight’s Guest Reviews' },
+  toggleLedgerShow: { zh: '财务明细', en: 'Ledger' },
+  toggleLedgerHide: { zh: '收起明细', en: 'Hide Ledger' },
+  nightReviewsTitle: { zh: '住客评价', en: 'Guest Reviews' },
   replyBtn: { zh: '回复拉好感', en: 'Reply' },
   repliedDone: { zh: '已暖心回复 ✓', en: 'Replied ✓' },
-  maintenanceTitle: { zh: '🔧 当日工程养护', en: '🔧 Facility Maintenance' },
+  maintenanceTitle: { zh: '工程养护', en: 'Maintenance' },
   maintenanceBtn: { zh: '日常维护', en: 'Maintain' },
   maintenanceDone: { zh: '今日已维护 ✓', en: 'Maintained ✓' },
-  advanceDayBtn: { zh: '进入第 {day} 天 →', en: 'Start Day {day} →' },
+  advanceDayBtn: { zh: '进入第 {day} 天', en: 'Day {day}' },
   day30FinishBtn: { zh: '第 30 夜收官 · 查看经营成绩单 →', en: 'Day 30 Complete · View Final Report →' },
 
   // Endless Quarter Briefing Modal

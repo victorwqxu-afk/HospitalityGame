@@ -70,7 +70,6 @@ export function QuickGuideModal({ personaId, onClose }: QuickGuideModalProps) {
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Quick Guide">
       <div className="modal-card" style={{ maxHeight: '88vh', overflowY: 'auto' }}>
-        <div className="laser-line-top" />
         <div className="card-row-between">
           <span className="pill lime">{lang === 'en' ? '30-SECOND BRIEF' : '30 秒上手指南'}</span>
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>

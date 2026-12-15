@@ -427,11 +427,6 @@ export function OperationsDock({
         </span>
       </div>
 
-      {state.day === 1 && (
-        <div style={{ fontSize: '11px', color: 'var(--lime-bright)', textAlign: 'center', fontWeight: 600 }}>
-          {pickText(UI_TEXT.day1Tip, lang)}
-        </div>
-      )}
 
       <button
         id="confirm-decision-btn"

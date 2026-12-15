@@ -1,48 +1,103 @@
+/* Apple Liquid Glass Design Tokens — aligned with apple-design-skill */
 :root {
-  /* Blue-and-White Crisp Luxury UI Tokens */
-  --bg-stage-top: #dbeafe;
-  --bg-stage-mid: #edf4ff;
-  --bg-stage-bot: #f8fbff;
+  /* ── Neutrals (the interface skeleton) ── */
+  --bg: #f5f5f7;
+  --surface: #ffffff;
+  --hover: #fbfbfd;
+  --track: #e8e8ed;
 
-  --surface-shell: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
-  --surface-panel: #f1f6fd;
-  --surface-elevated: #ffffff;
-  --surface-card: #ffffff;
-  --surface-card-hover: #f0f6ff;
+  --text: #1d1d1f;
+  --text-body: #424245;
+  --text-2: #6e6e73;
+  --text-3: #86868b;
+  --text-4: #aeaeb2;
+  --faint: #d2d2d7;
+  --hairline: rgba(0, 0, 0, 0.07);
 
-  --border-subtle: #dbe7f6;
-  --border-strong: #bfd4ee;
-  --border-lime: rgba(37, 99, 235, 0.32);
+  /* ── Accents (emphasis only — body stays grayscale) ── */
+  --accent: #0071e3;
+  --accent-link: #0066cc;
+  --accent-soft: rgba(0, 113, 227, 0.09);
+  --indigo: #5e5ce6;
+  --heat: #ff6b00;
+  --heat-bg: rgba(255, 107, 0, 0.1);
+  --live: #30d158;
+  --live-bg: rgba(48, 209, 88, 0.12);
+  --danger: #ff3b30;
+  --danger-bg: rgba(255, 59, 48, 0.09);
 
-  /* Remap primary accent tokens cleanly to Royal Cobalt Blue */
-  --lime: #2563eb;
-  --lime-bright: #1d4ed8;
-  --lime-soft: rgba(37, 99, 235, 0.09);
-  --lime-glow: 0 8px 20px rgba(37, 99, 235, 0.22);
+  /* ── Signature Gradients (Hero / CTA ONLY) ── */
+  --grad-blue: linear-gradient(135deg, #0a84ff 0%, #5e5ce6 100%);
+  --grad-cta: linear-gradient(135deg, #0071e3 0%, #5e5ce6 100%);
 
-  --amber: #d97706;
-  --amber-fill: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.12);
+  /* ── Type Stack ── */
+  --font:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, 'SF Mono', Menlo, monospace;
 
-  --cyan: #0284c7;
-  --cyan-soft: rgba(2, 132, 199, 0.11);
+  /* ── Radius Tiers (named tokens only) ── */
+  --r-pill: 999px;
+  --r-chip: 6px;
+  --r-thumb: 12px;
+  --r-sheet: 16px;
+  --r-card: 18px;
+  --r-panel: 22px;
+  --r-hero: 26px;
 
-  --coral: #dc2626;
-  --coral-soft: rgba(220, 38, 38, 0.1);
+  /* ── Two-Layer Shadows ── */
+  --sh-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 8px 24px rgba(0, 0, 0, 0.05);
+  --sh-panel: 0 1px 3px rgba(0, 0, 0, 0.05), 0 14px 40px rgba(0, 0, 0, 0.05);
+  --sh-lift: 0 2px 6px rgba(0, 0, 0, 0.05), 0 12px 32px rgba(0, 0, 0, 0.1);
+  --sh-cta: 0 4px 12px rgba(0, 113, 227, 0.12), 0 20px 54px rgba(0, 113, 227, 0.22);
+  --sh-overlay: 0 2px 8px rgba(0, 0, 0, 0.1), 0 30px 80px rgba(0, 0, 0, 0.24);
 
-  --text-primary: #0f2442;
-  --text-secondary: #475e7d;
-  --text-muted: #6c82a1;
+  /* ── Motion Curves ── */
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
 
-  --font-sans:
-    'PingFang SC', 'Noto Sans SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui,
-    -apple-system, sans-serif;
-  --font-mono: 'SF Mono', 'JetBrains Mono', 'Roboto Mono', ui-monospace, Menlo, monospace;
+  /* ── Legacy Semantic Aliases (remapped cleanly to Apple tokens) ── */
+  --bg-stage-top: var(--bg);
+  --bg-stage-mid: var(--bg);
+  --bg-stage-bot: var(--bg);
+  --surface-shell: var(--bg);
+  --surface-panel: #f5f5f7;
+  --surface-elevated: var(--surface);
+  --surface-card: var(--surface);
+  --surface-card-hover: var(--hover);
+  --bg-card: var(--surface);
+  --shadow-card: var(--sh-card);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
+  --border-subtle: var(--hairline);
+  --border-strong: rgba(0, 0, 0, 0.12);
+  --border-lime: rgba(0, 113, 227, 0.28);
+
+  --lime: var(--accent);
+  --lime-bright: var(--accent);
+  --lime-soft: var(--accent-soft);
+  --lime-glow: 0 8px 20px rgba(0, 113, 227, 0.2);
+
+  --amber: var(--heat);
+  --amber-fill: var(--heat);
+  --amber-soft: var(--heat-bg);
+
+  --cyan: var(--accent-link);
+  --cyan-soft: var(--accent-soft);
+
+  --coral: var(--danger);
+  --coral-soft: var(--danger-bg);
+
+  --text-primary: var(--text);
+  --text-secondary: var(--text-2);
+  --text-muted: var(--text-3);
+
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+
+  --radius-sm: var(--r-chip);
+  --radius-md: var(--r-thumb);
+  --radius-lg: var(--r-card);
+  --radius-xl: var(--r-panel);
 }
 
 *,
@@ -55,12 +110,14 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: var(--bg-stage-bot);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
   font-size: 14px;
-  line-height: 1.45;
+  line-height: 1.5;
+  font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -70,13 +127,13 @@ input {
 }
 
 .tabular {
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 
 .scrollbar-dark {
   scrollbar-width: thin;
-  scrollbar-color: #bfd4ee transparent;
+  scrollbar-color: rgba(0, 0, 0, 0.16) transparent;
 }
 .scrollbar-dark::-webkit-scrollbar {
   width: 4px;
@@ -85,21 +142,49 @@ input {
   background: transparent;
 }
 .scrollbar-dark::-webkit-scrollbar-thumb {
-  background-color: #bfd4ee;
-  border-radius: 9999px;
+  background-color: rgba(0, 0, 0, 0.16);
+  border-radius: var(--r-pill);
 }
 
-@keyframes panelSlideUp {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
+/* Static content renders immediately without opacity-fade entrance keyframes */
 .phase-enter {
-  animation: panelSlideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform: translateZ(0);
+}
+
+/* Accessibility: Reduced Motion, Reduced Transparency, More Contrast */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 150ms !important;
+  }
+  .modal-card,
+  .sheet {
+    transform: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass-nav,
+  .glass-chip,
+  .hud-masthead,
+  .modal-card,
+  .wizard-footer {
+    background: var(--surface) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  .hud-masthead,
+  .modal-card,
+  .apple-panel,
+  .glass-card,
+  .wizard-card,
+  .policy-card {
+    border: 1px solid rgba(0, 0, 0, 0.35) !important;
+  }
 }

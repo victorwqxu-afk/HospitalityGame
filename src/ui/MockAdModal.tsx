@@ -48,7 +48,6 @@ export function MockAdModal({ placement, onComplete }: MockAdModalProps) {
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Rewarded Ad">
       <div className="modal-card">
-        <div className="laser-line-top" />
         <div className="card-row-between">
           <span className="pill amber">{lang === 'en' ? 'REWARDED AD SIM' : 'WEB 模拟激励视频'}</span>
           <span className="tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>

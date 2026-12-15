@@ -5,6 +5,7 @@ import { getMacroCycleById, getPolicyCardById } from '../engine/endlessSystem';
 import { getTotalRooms } from '../engine/expansions';
 import type { GameState } from '../engine/types';
 import { pickText, UI_TEXT } from '../i18n';
+import { IconChart, IconHelp, IconMonitor, IconPhone, IconVolumeOff, IconVolumeOn } from './Icons';
 import { useMetaStore } from '../store/useMetaStore';
 
 interface MastheadProps {
@@ -175,7 +176,7 @@ export function Masthead({
               }
               aria-label={layoutMode === 'mobile' ? 'Desktop Edition' : 'Mobile Portrait Edition'}
             >
-              {layoutMode === 'mobile' ? '💻' : '📱'}
+              {layoutMode === 'mobile' ? <IconMonitor size={18} /> : <IconPhone size={18} />}
             </a>
           )}
           <button
@@ -195,7 +196,7 @@ export function Masthead({
             aria-label={lang === 'en' ? 'Reports & Milestones' : '经营战报与里程碑'}
             onClick={onOpenTrend}
           >
-            📊
+            <IconChart size={18} />
           </button>
           <button
             id="open-guide-btn"
@@ -204,7 +205,7 @@ export function Masthead({
             aria-label={lang === 'en' ? 'Quick Guide' : '玩法速览'}
             onClick={onOpenGuide}
           >
-            ?
+            <IconHelp size={18} />
           </button>
           <button
             id="toggle-sfx-btn"
@@ -213,7 +214,7 @@ export function Masthead({
             aria-label={muted ? 'Unmute' : 'Mute'}
             onClick={onToggleMute}
           >
-            {muted ? '🔇' : '🔊'}
+            {muted ? <IconVolumeOff size={18} /> : <IconVolumeOn size={18} />}
           </button>
         </div>
       </div>

@@ -17,7 +17,6 @@ export function QuarterInflationModal({ briefing, onDismiss }: QuarterInflationM
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title}>
       <div className="modal-card">
-        <div className="laser-line-top" />
         <div className="card-row-between">
           <span className="pill amber">{pickText(UI_TEXT.quarterBriefingBadge, lang)}</span>
           <span className="tabular" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>

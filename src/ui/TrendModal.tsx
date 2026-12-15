@@ -26,7 +26,6 @@ export function TrendModal({ state, onClose }: TrendModalProps) {
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Reports & Milestones">
       <div className="modal-card" style={{ maxHeight: '88vh', overflowY: 'auto' }}>
-        <div className="laser-line-top" />
         <div className="card-row-between">
           <span className="pill lime">
             Day {state.day} (Q{state.quarter})

@@ -430,13 +430,10 @@ export function App({ layoutMode = 'auto' }: AppProps) {
       className={`app-stage layout-${resolvedLayoutMode}${isTapTap ? ' taptap-host' : ''}`}
       style={stageStyle}
     >
-      <div className="stage-grid-overlay" aria-hidden="true" />
-      <div className="stage-vignette" aria-hidden="true" />
 
       <div
         className={`game-shell layout-${resolvedLayoutMode}${isTapTap ? ' taptap-host' : ''} ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
       >
-        <div className="laser-line-top" aria-hidden="true" />
 
         {isWizard && (
           <StartWizard
@@ -647,7 +644,6 @@ export function App({ layoutMode = 'auto' }: AppProps) {
           </div>
         )}
 
-        <div className="laser-line-bottom" aria-hidden="true" />
       </div>
     </div>
   );

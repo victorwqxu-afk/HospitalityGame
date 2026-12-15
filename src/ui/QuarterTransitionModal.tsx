@@ -39,7 +39,6 @@ export function QuarterTransitionModal({ state, onSelectCard }: QuarterTransitio
       id="quarter-transition-modal"
     >
       <div className="modal-card quarter-transition-modal">
-        <div className="laser-line-top" />
 
         {/* Header Row: Quarter Badge + Inflation Summary */}
         <div className="card-row-between" style={{ flexWrap: 'wrap', gap: '6px' }}>

@@ -39,21 +39,6 @@ const EXPANSION_ORDER: ExpansionActionId[] = [
   'open_branch',
 ];
 
-const UPGRADE_ICONS: Record<UpgradeId, string> = {
-  mattress: '🛏️',
-  smart_laundry: '⚡',
-  lobby_coffee: '☕',
-  soundproofing: '🔇',
-  vip_lounge: '🍸',
-  direct_miniapp: '📱',
-};
-
-const MARKETING_ICONS: Record<MarketingActionId, string> = {
-  frontdesk_gift: '🎁',
-  member_coupon: '🎫',
-  xhs_campaign: '📣',
-};
-
 export function AuditPhase({
   state,
   onBuyUpgrade,
@@ -131,7 +116,7 @@ export function AuditPhase({
               )}
               {audit.branchProfit > 0 && (
                 <span className="pill lime tabular">
-                  🏢 +¥{audit.branchProfit.toLocaleString()}
+                  +¥{audit.branchProfit.toLocaleString()}
                 </span>
               )}
               {audit.ancillaryProfit > 0 && (
@@ -513,7 +498,7 @@ export function AuditPhase({
                   <div key={upg.id} className={`shop-tile ${owned ? 'owned' : ''}`}>
                     <div>
                       <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {UPGRADE_ICONS[upg.id]} {upg.nameI18n ? pickText(upg.nameI18n, lang) : upg.name}
+                        {upg.nameI18n ? pickText(upg.nameI18n, lang) : upg.name}
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '2px' }}>
                         {upg.effectSummaryI18n ? pickText(upg.effectSummaryI18n, lang) : upg.effectSummary}
@@ -541,7 +526,7 @@ export function AuditPhase({
                   <div key={act.id} className={`shop-tile ${usedThis ? 'owned' : ''}`}>
                     <div>
                       <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {MARKETING_ICONS[act.id]} {act.nameI18n ? pickText(act.nameI18n, lang) : act.name}
+                        {act.nameI18n ? pickText(act.nameI18n, lang) : act.name}
                       </div>
                       <div style={{ fontSize: '11px', color: '#b45309', marginTop: '2px' }}>
                         {act.effectSummaryI18n ? pickText(act.effectSummaryI18n, lang) : act.effectSummary}

@@ -5,6 +5,7 @@ import './styles/theme.css';
 import './styles/layout.css';
 import './styles/stage.css';
 import './styles/mobile.css';
+import './styles/apple.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

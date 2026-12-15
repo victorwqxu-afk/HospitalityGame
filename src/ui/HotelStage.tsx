@@ -1,3 +1,4 @@
+import { IconRadar } from './Icons';
 import { MARKET_CONDITIONS } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
 import { getMarketFairPrice } from '../engine/economy';
@@ -233,13 +234,14 @@ export function HotelStage({
               onClick={onUnlockRadar}
               title={lang === 'en' ? 'Watch ad for 3-day market radar' : '看视频提前剧透未来3天行情'}
             >
+              <IconRadar size={14} />
               {adBusy
                 ? '...'
                 : radarCooldown
-                  ? `📡 D${state.forecastRadarCooldownUntilDay}`
+                  ? `D${state.forecastRadarCooldownUntilDay}`
                   : lang === 'en'
-                    ? '📡 3d Radar'
-                    : '📡 剧透3日'}
+                    ? '3d Radar'
+                    : '剧透3日'}
             </button>
           )
         )}
