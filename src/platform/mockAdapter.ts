@@ -1,8 +1,11 @@
+import { PERSONAS, type PersonaId } from '../data/personas';
+import { SCENARIOS, type ScenarioId } from '../data/scenarios';
+import { INITIAL_FACILITY_CONDITION } from '../engine/constants';
 import type { AdPlacement, GameState, HallOfFameRecord } from '../engine/types';
 import type { MockAdRequester, PlatformBridge, RewardedAdResult } from './types';
 
-const RUN_STORAGE_KEY = 'xwg_hotel_active_run_v1';
-const RECORDS_STORAGE_KEY = 'xwg_hotel_hall_of_fame_v1';
+export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v2';
+export const RECORDS_STORAGE_KEY = 'revpar_tycoon_hall_of_fame_v2';
 
 export function saveLocalRun(state: GameState): void {
   try {
@@ -23,9 +26,9 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
   if (
     !Number.isInteger(parsed.day) ||
     (parsed.day as number) < 1 ||
-    (parsed.day as number) > 30 ||
     !Array.isArray(parsed.schedule) ||
-    parsed.schedule.length !== 30
+    parsed.schedule.length < 30 ||
+    (parsed.day as number) > parsed.schedule.length
   ) {
     return null;
   }
@@ -38,6 +41,22 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
   ) {
     return null;
   }
+
+  const scenarioId: ScenarioId =
+    parsed.scenarioId && parsed.scenarioId in SCENARIOS
+      ? (parsed.scenarioId as ScenarioId)
+      : 'old_town';
+  const scenario = SCENARIOS[scenarioId];
+
+  const personaId: PersonaId =
+    parsed.personaId && parsed.personaId in PERSONAS
+      ? (parsed.personaId as PersonaId)
+      : 'auditor';
+
+  const baseTotalRooms =
+    typeof parsed.baseTotalRooms === 'number' && Number.isFinite(parsed.baseTotalRooms)
+      ? parsed.baseTotalRooms
+      : scenario.totalRooms;
 
   const extraRooms =
     typeof parsed.extraRooms === 'number' && Number.isFinite(parsed.extraRooms)
@@ -59,20 +78,22 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
   let phase = parsed.phase ?? 'morning';
   if (phase === 'event' && !parsed.currentEvent) {
     phase = 'decision';
-  } else if (phase === 'audit' && !parsed.lastAudit) {
+  } else if ((phase === 'audit' || phase === 'event_result') && !parsed.lastAudit) {
     phase = 'morning';
   }
 
-  const maxRooms = 30 + extraRooms;
+  const maxRooms = baseTotalRooms + extraRooms;
   const rawDecision = parsed.currentDecision;
   const adr =
     rawDecision && typeof rawDecision.adr === 'number' && Number.isFinite(rawDecision.adr)
-      ? Math.max(120, Math.min(900, Math.round(rawDecision.adr)))
-      : 300;
-  const otaQuota =
-    rawDecision &&
-    typeof rawDecision.otaQuota === 'number' &&
-    Number.isFinite(rawDecision.otaQuota)
+      ? Math.max(120, Math.min(1400, Math.round(rawDecision.adr)))
+      : scenario.initialFairPrice;
+  const otaLocked = PERSONAS[personaId].otaLockedUntilDay > 0 && (parsed.day as number) <= PERSONAS[personaId].otaLockedUntilDay;
+  const otaQuota = otaLocked
+    ? 0
+    : rawDecision &&
+        typeof rawDecision.otaQuota === 'number' &&
+        Number.isFinite(rawDecision.otaQuota)
       ? Math.max(0, Math.min(maxRooms, Math.round(rawDecision.otaQuota)))
       : maxRooms;
   const acceptGroup = Boolean(rawDecision?.acceptGroup);
@@ -83,20 +104,89 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       ? rawDecision.staffMode
       : 'standard';
 
+  const difficulty =
+    parsed.difficulty === 'hard' || parsed.difficulty === 'hell' ? parsed.difficulty : 'standard';
+
+  const quarter =
+    typeof parsed.quarter === 'number' && Number.isInteger(parsed.quarter) && parsed.quarter >= 1
+      ? parsed.quarter
+      : Math.floor(((parsed.day as number) - 1) / 30) + 1;
+
   return {
     ...(parsed as GameState),
+    scenarioId,
+    personaId,
+    difficulty,
     phase,
+    quarter,
+    isEndless: Boolean(parsed.isEndless || (parsed.day as number) > 30),
+    inflationMultiplier:
+      typeof parsed.inflationMultiplier === 'number' && Number.isFinite(parsed.inflationMultiplier)
+        ? parsed.inflationMultiplier
+        : Math.pow(1.18, quarter - 1),
+    billInflationMultiplier:
+      typeof parsed.billInflationMultiplier === 'number' &&
+      Number.isFinite(parsed.billInflationMultiplier)
+        ? parsed.billInflationMultiplier
+        : Math.pow(1.15, quarter - 1),
+    startingCash:
+      typeof parsed.startingCash === 'number' && Number.isFinite(parsed.startingCash)
+        ? parsed.startingCash
+        : scenario.initialCash,
+    baseTotalRooms,
+    baseVcPerRoom:
+      typeof parsed.baseVcPerRoom === 'number' && Number.isFinite(parsed.baseVcPerRoom)
+        ? parsed.baseVcPerRoom
+        : scenario.variableCostPerRoom,
+    baseFcPerDay:
+      typeof parsed.baseFcPerDay === 'number' && Number.isFinite(parsed.baseFcPerDay)
+        ? parsed.baseFcPerDay
+        : scenario.dailyFixedCost,
+    baseBillDayAmount:
+      typeof parsed.baseBillDayAmount === 'number' && Number.isFinite(parsed.baseBillDayAmount)
+        ? parsed.baseBillDayAmount
+        : scenario.billDayAmount,
+    baseOtaCommissionRate:
+      typeof parsed.baseOtaCommissionRate === 'number' &&
+      Number.isFinite(parsed.baseOtaCommissionRate)
+        ? parsed.baseOtaCommissionRate
+        : scenario.otaCommissionRate,
+    otaScore:
+      typeof parsed.otaScore === 'number' && Number.isFinite(parsed.otaScore)
+        ? Math.max(1, Math.min(5, parsed.otaScore))
+        : scenario.initialOtaScore,
+    otaRelation:
+      typeof parsed.otaRelation === 'number' && Number.isFinite(parsed.otaRelation)
+        ? Math.max(0, Math.min(100, parsed.otaRelation))
+        : 60,
+    facilityCondition:
+      typeof parsed.facilityCondition === 'number' && Number.isFinite(parsed.facilityCondition)
+        ? Math.max(0, Math.min(100, parsed.facilityCondition))
+        : INITIAL_FACILITY_CONDITION,
+    otaThrottleImmunityLeft:
+      typeof parsed.otaThrottleImmunityLeft === 'number' &&
+      Number.isFinite(parsed.otaThrottleImmunityLeft)
+        ? Math.max(0, Math.round(parsed.otaThrottleImmunityLeft))
+        : 0,
     rating: Math.max(1.0, Math.min(5.0, parsed.rating as number)),
     fairPrice: Math.max(180, parsed.fairPrice as number),
-    memberPool: Math.max(1.0, parsed.memberPool as number),
+    memberPool: Math.max(1, parsed.memberPool as number),
     extraRooms,
     renovationLevel,
     restaurantLevel,
     branchCount,
     ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
     activeBuffs: Array.isArray(parsed.activeBuffs) ? parsed.activeBuffs : [],
+    activeModifiers: Array.isArray(parsed.activeModifiers) ? parsed.activeModifiers : [],
+    accountsReceivable: Array.isArray(parsed.accountsReceivable) ? parsed.accountsReceivable : [],
+    deferredBills: Array.isArray(parsed.deferredBills) ? parsed.deferredBills : [],
+    pendingQuarterBriefing: parsed.pendingQuarterBriefing ?? null,
     usedEventIds: Array.isArray(parsed.usedEventIds) ? parsed.usedEventIds : [],
     history: Array.isArray(parsed.history) ? parsed.history : [],
+    repliedReviewIndices: Array.isArray(parsed.repliedReviewIndices)
+      ? parsed.repliedReviewIndices
+      : [],
+    maintenanceUsedToday: Boolean(parsed.maintenanceUsedToday),
     totalCommissionPaid:
       typeof parsed.totalCommissionPaid === 'number' && Number.isFinite(parsed.totalCommissionPaid)
         ? parsed.totalCommissionPaid
@@ -106,8 +196,6 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       Number.isFinite(parsed.totalCommissionSaved)
         ? parsed.totalCommissionSaved
         : 0,
-    difficulty:
-      parsed.difficulty === 'easy' || parsed.difficulty === 'hard' ? parsed.difficulty : 'normal',
     currentDecision: {
       adr,
       otaQuota,
@@ -152,7 +240,7 @@ export function loadLocalRecords(): HallOfFameRecord[] {
 export function saveLocalRecord(record: HallOfFameRecord): HallOfFameRecord[] {
   const existing = loadLocalRecords().filter((r) => r.id !== record.id);
   const next = [record, ...existing]
-    .sort((a, b) => b.score - a.score || b.endingCash - a.endingCash)
+    .sort((a, b) => b.daysSurvived - a.daysSurvived || b.score - a.score)
     .slice(0, 6);
   try {
     if (typeof window !== 'undefined' && window.localStorage) {

@@ -1,9 +1,12 @@
 import { useState } from 'react';
+import { PERSONAS } from '../data/personas';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
   BRIDGE_LOAN_PRINCIPAL,
   BRIDGE_LOAN_REPAY,
   BRIDGE_LOAN_TERM_DAYS,
+  MAINTENANCE_COST,
+  MAINTENANCE_RESTORE,
   MAX_DAYS,
 } from '../engine/constants';
 import { getNextExpansionOffer } from '../engine/expansions';
@@ -15,12 +18,16 @@ import type {
   UpgradeId,
 } from '../engine/types';
 import { MARKETING_ACTION_LIST, UPGRADE_LIST } from '../engine/upgrades';
+import { pickText, UI_TEXT } from '../i18n';
+import { useMetaStore } from '../store/useMetaStore';
 
 interface AuditPhaseProps {
   state: GameState;
   onBuyUpgrade: (id: UpgradeId) => void;
   onRunMarketing: (id: MarketingActionId) => void;
   onRunExpansion: (id: ExpansionActionId) => void;
+  onReplyReview: (index: number) => void;
+  onRunMaintenance: () => void;
   onTakeBridgeLoan: () => void;
   onAdvanceDay: () => void;
 }
@@ -41,25 +48,10 @@ const UPGRADE_ICONS: Record<UpgradeId, string> = {
   direct_miniapp: '📱',
 };
 
-const UPGRADE_SHORT: Record<UpgradeId, string> = {
-  mattress: '参考价 +¥20 · 口碑+0.01',
-  smart_laundry: '打扫耗材 -¥9/间',
-  lobby_coffee: '参考价+¥15 · 留客+6%',
-  soundproofing: '不怕吵闹 · 口碑+0.01',
-  vip_lounge: '参考价+¥25 · 回头客+2.5',
-  direct_miniapp: '转老客+10% · +2人',
-};
-
 const MARKETING_ICONS: Record<MarketingActionId, string> = {
   frontdesk_gift: '🎁',
   member_coupon: '🎫',
   xhs_campaign: '📣',
-};
-
-const MARKETING_SHORT: Record<MarketingActionId, string> = {
-  frontdesk_gift: '明转老客 +25%',
-  member_coupon: '老客+45% · +1人',
-  xhs_campaign: '2天客流+20% · +1.5人',
 };
 
 export function AuditPhase({
@@ -67,9 +59,12 @@ export function AuditPhase({
   onBuyUpgrade,
   onRunMarketing,
   onRunExpansion,
+  onReplyReview,
+  onRunMaintenance,
   onTakeBridgeLoan,
   onAdvanceDay,
 }: AuditPhaseProps) {
+  const lang = useMetaStore((s) => s.language);
   const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'marketing'>('scale');
   const [showLedger, setShowLedger] = useState(false);
 
@@ -79,21 +74,31 @@ export function AuditPhase({
   const canBorrow =
     !state.bridgeLoan &&
     state.cash < BRIDGE_LOAN_CASH_THRESHOLD &&
-    state.day <= MAX_DAYS - BRIDGE_LOAN_TERM_DAYS;
+    (state.isEndless || state.day <= MAX_DAYS - BRIDGE_LOAN_TERM_DAYS);
 
   const netPositive = audit.netCashChange >= 0;
+  const persona = PERSONAS[state.personaId];
+  const replyGain = (0.04 * persona.reviewReplyBonusMultiplier).toFixed(2);
+  const reviews = generateNightReviews(state, audit);
+  const canMaintain =
+    !state.maintenanceUsedToday &&
+    state.cash >= MAINTENANCE_COST &&
+    state.facilityCondition < 99.5;
+  const canInvest = state.isEndless || state.day < MAX_DAYS;
 
   return (
     <section className="dock-body phase-enter">
-      {/* Hero Profit & Night Summary Card */}
+      {/* Night Profit Card */}
       <article className={`glass-card ${netPositive ? 'lime-edge' : 'coral-edge'}`}>
         <div className="card-row-between">
           <div>
-            <div className="kicker">第 {audit.day} 夜结算净变动</div>
+            <div className="kicker">
+              {pickText(UI_TEXT.nightSummaryTitle, lang).replace('{day}', String(audit.day))}
+            </div>
             <div
               className="tabular"
               style={{
-                fontSize: '26px',
+                fontSize: '25px',
                 fontWeight: 900,
                 color: netPositive ? 'var(--lime-bright)' : 'var(--coral)',
               }}
@@ -103,7 +108,9 @@ export function AuditPhase({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-            <span className="pill lime tabular">房均收益 ¥{audit.revPAR}</span>
+            <span className="pill lime tabular">
+              {pickText(UI_TEXT.revparLabel, lang)} ¥{audit.revPAR}
+            </span>
             <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <span
                 className={`pill tabular ${
@@ -114,42 +121,37 @@ export function AuditPhase({
                 {audit.ratingDelta.toFixed(2)}★
               </span>
               <span className="pill cyan tabular">
-                回头客 {audit.memberPoolDelta >= 0 ? '+' : ''}
+                {lang === 'en' ? 'Members' : '会员'} {audit.memberPoolDelta >= 0 ? '+' : ''}
                 {audit.memberPoolDelta.toFixed(1)}
               </span>
-              {audit.staffMode !== 'standard' && (
-                <span className={`pill tabular ${audit.staffMode === 'lean' ? 'amber' : 'lime'}`}>
-                  {audit.staffMode === 'lean' ? '🧹 精简省¥450' : '🌟 金牌管家'}
-                </span>
-              )}
               {audit.restaurantProfit > 0 && (
                 <span className="pill amber tabular">
-                  🍽️ 西餐厅 +¥{audit.restaurantProfit.toLocaleString()}
+                  🍽️ +¥{audit.restaurantProfit.toLocaleString()}
                 </span>
               )}
               {audit.branchProfit > 0 && (
                 <span className="pill lime tabular">
-                  🏢 分店分红 +¥{audit.branchProfit.toLocaleString()}
+                  🏢 +¥{audit.branchProfit.toLocaleString()}
                 </span>
               )}
             </div>
           </div>
         </div>
 
-        {/* Visual Income vs Expense Bar */}
+        {/* Income vs Expense Bar */}
         {(() => {
           const totalInflow = audit.revenue + audit.restaurantProfit + audit.branchProfit;
           const totalOutflow = audit.commission + audit.vc + audit.fc;
           const totalFlow = Math.max(1, totalInflow + totalOutflow);
           const inflowPct = Math.round((totalInflow / totalFlow) * 100);
           return (
-            <div className="cashflow-bar-wrap" aria-label="今日总进账与总支出占比对比">
+            <div className="cashflow-bar-wrap">
               <div className="card-row-between" style={{ fontSize: '10.5px', fontWeight: 700 }}>
                 <span style={{ color: 'var(--lime-bright)' }}>
-                  总进账 ¥{totalInflow.toLocaleString()}
+                  {lang === 'en' ? 'Total Inflow' : '总进账'} ¥{totalInflow.toLocaleString()}
                 </span>
                 <span style={{ color: '#b45309' }}>
-                  总支出 ¥{totalOutflow.toLocaleString()}
+                  {lang === 'en' ? 'Operating Cost' : '总营业支出'} ¥{totalOutflow.toLocaleString()}
                 </span>
               </div>
               <div className="cashflow-bar-track">
@@ -159,25 +161,6 @@ export function AuditPhase({
             </div>
           );
         })()}
-
-        {/* Compact Event Receipt Strip */}
-        {audit.eventResolution && (
-          <div
-            style={{
-              marginTop: '8px',
-              paddingTop: '8px',
-              borderTop: '1px solid var(--border-subtle)',
-              fontSize: '12px',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <strong style={{ color: 'var(--text-primary)' }}>
-              {audit.eventResolution.usedAd ? '▶ 看广告救场 · ' : ''}
-              {audit.eventResolution.choiceLabel}：
-            </strong>
-            <span>{audit.eventResolution.outcomeText}</span>
-          </div>
-        )}
 
         {audit.coachingTip && (
           <div
@@ -189,11 +172,10 @@ export function AuditPhase({
               padding: '5px 8px',
             }}
           >
-            💡 {audit.coachingTip}
+            💡 {audit.coachingTipI18n ? pickText(audit.coachingTipI18n, lang) : audit.coachingTip}
           </div>
         )}
 
-        {/* Expandable Full Accounting Ledger */}
         <button
           id="toggle-ledger-btn"
           type="button"
@@ -201,39 +183,47 @@ export function AuditPhase({
           style={{ width: '100%', marginTop: '8px' }}
           onClick={() => setShowLedger((v) => !v)}
         >
-          {showLedger ? '收起财务明细账单 ▴' : '查看财务明细账单 ▾'}
+          {pickText(showLedger ? UI_TEXT.toggleLedgerHide : UI_TEXT.toggleLedgerShow, lang)}
         </button>
 
         {showLedger && (
           <div style={{ marginTop: '8px' }}>
-            <table className="ledger-table" aria-label="当日夜审财务报表">
+            <table className="ledger-table" aria-label="Night Ledger">
               <tbody>
                 <tr>
-                  <td>售出客房（团单{audit.groupSold} / 平台{audit.otaSold} / 回头客{audit.memberSold}）</td>
+                  <td>
+                    {lang === 'en'
+                      ? `Rooms Sold (Grp ${audit.groupSold} / OTA ${audit.otaSold} / Mem ${audit.memberSold} / Walk ${audit.walkinSold})`
+                      : `售出客房（团${audit.groupSold} / OTA${audit.otaSold} / 会员${audit.memberSold} / 散${audit.walkinSold}）`}
+                  </td>
                   <td>
                     {audit.roomsSold}/{audit.totalRooms} ({Math.round(audit.occ * 100)}%)
                   </td>
                 </tr>
                 <tr>
-                  <td>总房费营收（回头客省抽成 ¥{audit.commissionSavedByMembers.toLocaleString()}）</td>
+                  <td>
+                    {lang === 'en'
+                      ? `Room Revenue (Saved ¥${audit.commissionSavedByMembers.toLocaleString()} fees)`
+                      : `总房费营收（直订省佣金 ¥${audit.commissionSavedByMembers.toLocaleString()}）`}
+                  </td>
                   <td style={{ color: 'var(--lime-bright)' }}>+¥{audit.revenue.toLocaleString()}</td>
                 </tr>
                 <tr>
-                  <td>－ 平台抽成 (18%)</td>
+                  <td>
+                    － {lang === 'en' ? 'OTA Commission' : 'OTA 抽佣'} ({Math.round(audit.effectiveOtaCommissionRate * 100)}%)
+                  </td>
                   <td style={{ color: 'var(--coral)' }}>-¥{audit.commission.toLocaleString()}</td>
                 </tr>
                 <tr>
                   <td>
-                    － 打扫耗材 + 房租工资
-                    {audit.staffCostDelta !== 0
-                      ? `（${audit.staffMode === 'lean' ? '精简省¥450' : '管家+¥550'}）`
-                      : ''}
+                    － {lang === 'en' ? 'Variable + Daily Fixed Cost' : '变动耗材 + 每日固定成本'}
+                    {audit.quarter > 1 ? ` (${audit.inflationMultiplier.toFixed(2)}x)` : ''}
                   </td>
                   <td>-¥{(audit.vc + audit.fc).toLocaleString()}</td>
                 </tr>
                 {audit.restaurantProfit > 0 && (
                   <tr>
-                    <td>＋ 西餐厅净赚</td>
+                    <td>＋ {lang === 'en' ? 'Bistro Margin' : '西餐厅净赚'}</td>
                     <td style={{ color: 'var(--lime-bright)' }}>
                       +¥{audit.restaurantProfit.toLocaleString()}
                     </td>
@@ -241,29 +231,45 @@ export function AuditPhase({
                 )}
                 {audit.branchProfit > 0 && (
                   <tr>
-                    <td>＋ 分店分红</td>
+                    <td>＋ {lang === 'en' ? 'Branch Dividend' : '分店分红'}</td>
                     <td style={{ color: 'var(--lime-bright)' }}>
                       +¥{audit.branchProfit.toLocaleString()}
                     </td>
                   </tr>
                 )}
                 <tr className="ledger-total">
-                  <td>今日营业净赚</td>
+                  <td>{lang === 'en' ? 'Operating Profit' : '营业净利润'}</td>
                   <td style={{ color: audit.operatingProfit >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
                     {audit.operatingProfit >= 0 ? '+' : ''}¥{audit.operatingProfit.toLocaleString()}
                   </td>
                 </tr>
                 {audit.eventCashDelta !== 0 && (
                   <tr>
-                    <td>突发/里程碑收支</td>
+                    <td>{lang === 'en' ? 'Event / Bill Cash Flow' : '事件 / 账单收支'}</td>
                     <td style={{ color: audit.eventCashDelta >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
                       {audit.eventCashDelta >= 0 ? '+' : ''}¥{audit.eventCashDelta.toLocaleString()}
                     </td>
                   </tr>
                 )}
+                {audit.receivableCollectedAmount > 0 && (
+                  <tr>
+                    <td>{lang === 'en' ? 'Accounts Receivable Collected' : '企业挂账应收回款'}</td>
+                    <td style={{ color: 'var(--lime-bright)' }}>
+                      +¥{audit.receivableCollectedAmount.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {audit.deferredBillPaidAmount > 0 && (
+                  <tr>
+                    <td>{lang === 'en' ? 'Deferred Bill Auto-Paid' : '到期延期账单自动扣款'}</td>
+                    <td style={{ color: 'var(--coral)' }}>
+                      -¥{audit.deferredBillPaidAmount.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
                 {audit.loanRepaidAmount > 0 && (
                   <tr>
-                    <td>应急借款到期扣回</td>
+                    <td>{lang === 'en' ? 'Bridge Loan Repaid' : '应急借款到期扣回'}</td>
                     <td style={{ color: 'var(--coral)' }}>-¥{audit.loanRepaidAmount.toLocaleString()}</td>
                   </tr>
                 )}
@@ -274,7 +280,8 @@ export function AuditPhase({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
                 {audit.ratingBreakdown.map((item, idx) => (
                   <span key={idx} className={`pill ${item.delta >= 0 ? 'lime' : 'coral'}`}>
-                    {item.label} {item.delta >= 0 ? '+' : ''}
+                    {item.labelI18n ? pickText(item.labelI18n, lang) : item.label}{' '}
+                    {item.delta >= 0 ? '+' : ''}
                     {item.delta.toFixed(2)}★
                   </span>
                 ))}
@@ -284,30 +291,89 @@ export function AuditPhase({
         )}
       </article>
 
-      {/* Dynamic Night Guest Reviews */}
-      <div className="review-strip" aria-label="今夜住客评价">
-        <div className="kicker" style={{ marginBottom: '2px' }}>💬 今夜住客评价</div>
-        {generateNightReviews(state, audit).map((rev, idx) => (
-          <div key={idx} className={`review-row ${rev.tone}`}>
-            <span className="review-avatar">{rev.icon}</span>
-            <div className="review-body">
-              <span className="review-who">{rev.guestType}</span>
-              <span className="review-stars">{'★'.repeat(rev.stars)}</span>
-              <span>「{rev.text}」</span>
+      {/* Interactive Night Guest Reviews (supports Influencer +25% reply boost) */}
+      <div className="review-strip">
+        <div className="card-row-between" style={{ marginBottom: '2px' }}>
+          <span className="kicker">{pickText(UI_TEXT.nightReviewsTitle, lang)}</span>
+          {persona.reviewReplyBonusMultiplier > 1 && (
+            <span className="pill lime" style={{ fontSize: '10px' }}>
+              📸 {lang === 'en' ? 'Vlogger Reply +25%' : '博主回复 +25%'}
+            </span>
+          )}
+        </div>
+        {reviews.map((rev, idx) => {
+          const replied = (state.repliedReviewIndices ?? []).includes(idx);
+          return (
+            <div key={idx} className={`review-row ${rev.tone}`} style={{ justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', gap: '7px', alignItems: 'flex-start' }}>
+                <span className="review-avatar">{rev.icon}</span>
+                <div className="review-body">
+                  <span className="review-who">{pickText(rev.guestTypeI18n, lang)}</span>
+                  <span className="review-stars">{'★'.repeat(rev.stars)}</span>
+                  <span>「{pickText(rev.textI18n, lang)}」</span>
+                </div>
+              </div>
+              <button
+                id={`reply-review-${idx}`}
+                type="button"
+                className={`preset-btn ${replied ? 'active' : ''}`}
+                disabled={replied}
+                style={{ flexShrink: 0, minHeight: '26px', padding: '2px 7px', fontSize: '10.5px' }}
+                onClick={() => onReplyReview(idx)}
+              >
+                {replied
+                  ? pickText(UI_TEXT.repliedDone, lang)
+                  : `${pickText(UI_TEXT.replyBtn, lang)} +${replyGain}★`}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Facility Maintenance Bar */}
+      {canInvest && (
+        <div className="glass-card card-row-between" style={{ padding: '8px 11px' }}>
+          <div>
+            <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
+              {pickText(UI_TEXT.maintenanceTitle, lang)} ·{' '}
+              <span className="tabular" style={{ color: state.facilityCondition < 45 ? 'var(--coral)' : 'var(--lime-bright)' }}>
+                {Math.round(state.facilityCondition)}%
+              </span>
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+              {lang === 'en'
+                ? `Restore +${MAINTENANCE_RESTORE}% condition cleanly`
+                : `保养恢复 +${MAINTENANCE_RESTORE}% 新旧度，防止设施老化扣口碑`}
             </div>
           </div>
-        ))}
-      </div>
+          <button
+            id="run-maintenance-btn"
+            type="button"
+            className="shop-buy-btn"
+            style={{ width: 'auto', padding: '0 10px' }}
+            disabled={!canMaintain}
+            onClick={onRunMaintenance}
+          >
+            {state.maintenanceUsedToday
+              ? pickText(UI_TEXT.maintenanceDone, lang)
+              : state.facilityCondition >= 99.5
+                ? '100%'
+                : `${pickText(UI_TEXT.maintenanceBtn, lang)} ¥${MAINTENANCE_COST.toLocaleString()}`}
+          </button>
+        </div>
+      )}
 
       {/* Emergency Bridge Loan */}
       {canBorrow && (
         <div className="glass-card amber-edge card-row-between">
           <div>
             <div style={{ fontSize: '12px', fontWeight: 700, color: '#b45309' }}>
-              💰 商会应急借款 +¥{BRIDGE_LOAN_PRINCIPAL.toLocaleString()}
+              💰 {lang === 'en' ? 'Emergency Bridge Loan' : '商会应急过桥借款'} +¥{BRIDGE_LOAN_PRINCIPAL.toLocaleString()}
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-              {BRIDGE_LOAN_TERM_DAYS} 天后自动扣回 ¥{BRIDGE_LOAN_REPAY.toLocaleString()}
+              {lang === 'en'
+                ? `Repays ¥${BRIDGE_LOAN_REPAY.toLocaleString()} in ${BRIDGE_LOAN_TERM_DAYS} days`
+                : `${BRIDGE_LOAN_TERM_DAYS} 天后自动扣回 ¥${BRIDGE_LOAN_REPAY.toLocaleString()}`}
             </div>
           </div>
           <button
@@ -317,18 +383,20 @@ export function AuditPhase({
             style={{ width: 'auto', padding: '0 10px' }}
             onClick={onTakeBridgeLoan}
           >
-            借款救急
+            {lang === 'en' ? 'Borrow' : '借款救急'}
           </button>
         </div>
       )}
 
       {/* 3-Tab Investment & Expansion Panel */}
-      {state.day < MAX_DAYS && (
+      {canInvest && (
         <article className="glass-card">
           <div className="card-row-between" style={{ marginBottom: '8px' }}>
-            <span className="kicker">扩大规模 & 门店改造</span>
+            <span className="kicker">
+              {lang === 'en' ? 'Growth & Upgrades' : '扩大规模 & 门店升级'}
+            </span>
             <span className="tabular" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--lime-bright)' }}>
-              现金 ¥{state.cash.toLocaleString()}
+              {pickText(UI_TEXT.cashLabel, lang)} ¥{state.cash.toLocaleString()}
             </span>
           </div>
 
@@ -339,7 +407,7 @@ export function AuditPhase({
               className={`tab-btn ${activeTab === 'scale' ? 'active' : ''}`}
               onClick={() => setActiveTab('scale')}
             >
-              扩大规模
+              {lang === 'en' ? 'Scale' : '扩大规模'}
             </button>
             <button
               id="tab-upgrades"
@@ -347,7 +415,7 @@ export function AuditPhase({
               className={`tab-btn ${activeTab === 'upgrades' ? 'active' : ''}`}
               onClick={() => setActiveTab('upgrades')}
             >
-              设施升级 ({state.ownedUpgrades.length}/{UPGRADE_LIST.length})
+              {lang === 'en' ? 'Hardware' : '设施升级'} ({state.ownedUpgrades.length}/{UPGRADE_LIST.length})
             </button>
             <button
               id="tab-marketing"
@@ -355,7 +423,7 @@ export function AuditPhase({
               className={`tab-btn ${activeTab === 'marketing' ? 'active' : ''}`}
               onClick={() => setActiveTab('marketing')}
             >
-              招揽老客 {state.marketingUsedToday ? '(已投)' : ''}
+              {lang === 'en' ? 'Marketing' : '招揽会员'} {state.marketingUsedToday ? '✓' : ''}
             </button>
           </div>
 
@@ -367,23 +435,16 @@ export function AuditPhase({
                 return (
                   <div key={offer.id} className={`shop-tile ${offer.isMaxed ? 'owned' : ''}`}>
                     <div>
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '4px',
-                        }}
-                      >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
                         <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                          {offer.icon} {offer.title}
+                          {offer.icon} {lang === 'en' ? offer.titleEn : offer.title}
                         </span>
                         <span className="pill cyan tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
                           Lv.{offer.level}/{offer.maxLevel}
                         </span>
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '3px', lineHeight: 1.35 }}>
-                        {offer.benefitText}
+                        {lang === 'en' ? offer.benefitTextEn : offer.benefitText}
                       </div>
                     </div>
                     <button
@@ -394,9 +455,13 @@ export function AuditPhase({
                       onClick={() => onRunExpansion(offer.id)}
                     >
                       {offer.isMaxed
-                        ? '已满级 ✓'
+                        ? lang === 'en'
+                          ? 'Maxed ✓'
+                          : '已满级 ✓'
                         : offer.lockReason
-                          ? offer.lockReason
+                          ? lang === 'en'
+                            ? offer.lockReasonEn
+                            : offer.lockReason
                           : `¥${offer.cost.toLocaleString()}`}
                     </button>
                   </div>
@@ -412,10 +477,10 @@ export function AuditPhase({
                   <div key={upg.id} className={`shop-tile ${owned ? 'owned' : ''}`}>
                     <div>
                       <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {UPGRADE_ICONS[upg.id]} {upg.name}
+                        {UPGRADE_ICONS[upg.id]} {upg.nameI18n ? pickText(upg.nameI18n, lang) : upg.name}
                       </div>
                       <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '2px' }}>
-                        {UPGRADE_SHORT[upg.id]}
+                        {upg.effectSummaryI18n ? pickText(upg.effectSummaryI18n, lang) : upg.effectSummary}
                       </div>
                     </div>
                     <button
@@ -425,7 +490,7 @@ export function AuditPhase({
                       disabled={owned || !affordable}
                       onClick={() => onBuyUpgrade(upg.id)}
                     >
-                      {owned ? '已安装 ✓' : `¥${upg.cost.toLocaleString()}`}
+                      {owned ? (lang === 'en' ? 'Installed ✓' : '已安装 ✓') : `¥${upg.cost.toLocaleString()}`}
                     </button>
                   </div>
                 );
@@ -440,10 +505,10 @@ export function AuditPhase({
                   <div key={act.id} className={`shop-tile ${usedThis ? 'owned' : ''}`}>
                     <div>
                       <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {MARKETING_ICONS[act.id]} {act.name}
+                        {MARKETING_ICONS[act.id]} {act.nameI18n ? pickText(act.nameI18n, lang) : act.name}
                       </div>
                       <div style={{ fontSize: '11px', color: '#b45309', marginTop: '2px' }}>
-                        {MARKETING_SHORT[act.id]}
+                        {act.effectSummaryI18n ? pickText(act.effectSummaryI18n, lang) : act.effectSummary}
                       </div>
                     </div>
                     <button
@@ -453,7 +518,7 @@ export function AuditPhase({
                       disabled={locked}
                       onClick={() => onRunMarketing(act.id)}
                     >
-                      {usedThis ? '今日已投 ✓' : `¥${act.cost.toLocaleString()}`}
+                      {usedThis ? (lang === 'en' ? 'Active ✓' : '今日已投 ✓') : `¥${act.cost.toLocaleString()}`}
                     </button>
                   </div>
                 );
@@ -469,9 +534,9 @@ export function AuditPhase({
         className="btn-lime"
         onClick={onAdvanceDay}
       >
-        {state.day >= MAX_DAYS
-          ? '第 30 夜打烊 · 查看最终成绩单 →'
-          : `进入第 ${state.day + 1} 天 →`}
+        {!state.isEndless && state.day >= MAX_DAYS
+          ? pickText(UI_TEXT.day30FinishBtn, lang)
+          : pickText(UI_TEXT.advanceDayBtn, lang).replace('{day}', String(state.day + 1))}
       </button>
     </section>
   );

@@ -1,32 +1,36 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { AuditPhase } from './components/AuditPhase';
-import { BankruptcyModal } from './components/BankruptcyModal';
-import { EventPhase } from './components/EventPhase';
-import { FinalReport } from './components/FinalReport';
-import { HotelStage, type StagePopup } from './components/HotelStage';
-import { Masthead } from './components/Masthead';
-import { MockAdModal } from './components/MockAdModal';
-import { OperationsDock } from './components/OperationsDock';
-import { hasSeenQuickGuide, QuickGuideModal } from './components/QuickGuideModal';
-import { TitleScreen } from './components/TitleScreen';
-import { TrendModal } from './components/TrendModal';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { evaluateAchievements } from './engine/achievements';
 import { estimateDecisionPreview } from './engine/economy';
 import { getNextExpansionOffer } from './engine/expansions';
-import { createTitleState, gameReducer } from './engine/gameReducer';
 import { buildFinalReport } from './engine/grading';
 import type {
   AdPlacement,
+  Difficulty,
   EventChoice,
   ExpansionActionId,
   GameState,
-  HallOfFameRecord,
   MarketingActionId,
   UpgradeId,
 } from './engine/types';
-import type { Difficulty } from './engine/types';
+import type { PersonaId } from './data/personas';
+import type { ScenarioId } from './data/scenarios';
+import { pickText } from './i18n';
 import { getPlatformBridge } from './platform';
 import type { RewardedAdResult } from './platform';
+import { getSavedLocalRun, useGameStore } from './store/useGameStore';
+import { useMetaStore } from './store/useMetaStore';
+import { AuditPhase } from './ui/AuditPhase';
+import { BankruptcyModal } from './ui/BankruptcyModal';
+import { EventPhase } from './ui/EventPhase';
+import { FinalReport } from './ui/FinalReport';
+import { HotelStage, type StagePopup } from './ui/HotelStage';
+import { Masthead } from './ui/Masthead';
+import { MockAdModal } from './ui/MockAdModal';
+import { OperationsDock } from './ui/OperationsDock';
+import { QuarterInflationModal } from './ui/QuarterInflationModal';
+import { hasSeenQuickGuide, QuickGuideModal } from './ui/QuickGuideModal';
+import { StartWizard } from './ui/StartWizard';
+import { TrendModal } from './ui/TrendModal';
 import {
   isMuted,
   playAlert,
@@ -44,12 +48,24 @@ interface PendingMockAd {
 }
 
 export function App() {
-  const [state, dispatch] = useReducer(gameReducer, undefined, createTitleState);
+  const state = useGameStore((s) => s.state);
+  const dispatch = useGameStore((s) => s.dispatch);
+  const startNewGame = useGameStore((s) => s.startNewGame);
+  const loadSavedGame = useGameStore((s) => s.loadSavedGame);
+  const enterEndlessMode = useGameStore((s) => s.enterEndlessMode);
+  const retireEndless = useGameStore((s) => s.retireEndless);
+  const dismissQuarterBriefing = useGameStore((s) => s.dismissQuarterBriefing);
+  const replyGuestReview = useGameStore((s) => s.replyGuestReview);
+  const runFacilityMaintenance = useGameStore((s) => s.runFacilityMaintenance);
+  const resetToTitle = useGameStore((s) => s.resetToTitle);
+
+  const lang = useMetaStore((s) => s.language);
+  const recordRunOutcome = useMetaStore((s) => s.recordRunOutcome);
+
   const [mockAd, setMockAd] = useState<PendingMockAd | null>(null);
   const [adBusy, setAdBusy] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [savedRun, setSavedRun] = useState<GameState | null>(null);
-  const [records, setRecords] = useState<HallOfFameRecord[]>([]);
+  const [savedRun, setSavedRun] = useState<GameState | null>(() => getSavedLocalRun());
   const [muted, setMutedState] = useState<boolean>(() => isMuted());
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showTrendModal, setShowTrendModal] = useState(false);
@@ -93,7 +109,7 @@ export function App() {
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = window.setTimeout(() => setToastMsg(null), 2400);
+    const t = window.setTimeout(() => setToastMsg(null), 2600);
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
@@ -106,15 +122,9 @@ export function App() {
   const platform = useMemo(() => getPlatformBridge(requestMockAd), [requestMockAd]);
 
   useEffect(() => {
-    setSavedRun(platform.loadRun());
-    setRecords(platform.loadBestRecords());
-  }, [platform]);
-
-  useEffect(() => {
     if (state.phase === 'title') {
       unlockedAchievementIdsRef.current = new Set();
       setSavedRun(platform.loadRun());
-      setRecords(platform.loadBestRecords());
       return;
     }
 
@@ -127,8 +137,10 @@ export function App() {
           unlockedAchievementIdsRef.current.add(ach.id);
         }
         playUpgradeBuilt();
-        spawnPopup(`🏆 成就：${newlyUnlocked[0].title}`, 'amber', 50, 22);
-        showToast(`🏆 解锁成就：${newlyUnlocked.map((a) => a.title).join('、')}`);
+        spawnPopup(`🏆 ${pickText(newlyUnlocked[0].titleI18n, lang)}`, 'amber', 50, 22);
+        showToast(
+          `🏆 ${newlyUnlocked.map((a) => pickText(a.titleI18n, lang)).join(' / ')}`,
+        );
       }
     }
 
@@ -136,37 +148,22 @@ export function App() {
       platform.clearRun();
       setSavedRun(null);
 
-      const runKey = `${state.seed}_${state.history.length}_${state.phase}`;
+      const runKey = `${state.seed}_${state.history.length}_${state.phase}_${state.isEndless}`;
       if (recordedEndSeedRef.current !== runKey) {
         recordedEndSeedRef.current = runKey;
         const report = buildFinalReport(state);
-        const rec: HallOfFameRecord = {
-          id: runKey,
-          dateISO: new Date().toISOString(),
-          grade: report.grade,
-          title: report.title,
-          daysSurvived: report.daysSurvived,
-          endingCash: report.endingCash,
-          avgRevPAR: report.avgRevPAR,
-          score: report.score,
-          totalWealth: report.totalWealth,
-          totalRooms: report.totalRooms,
-          branchCount: report.branchCount,
-        };
-        setRecords(platform.saveBestRecord(rec));
+        const unlockedTitles = evaluateAchievements(state)
+          .filter((a) => a.unlocked)
+          .map((a) => pickText(a.titleI18n, 'zh'));
+        recordRunOutcome(report, state, unlockedTitles);
         void platform.submitLeaderboardScore(report.score, report.avgRevPAR);
       }
       return;
     }
 
     platform.saveRun(state);
-  }, [state, platform, spawnPopup, showToast]);
+  }, [state, platform, spawnPopup, showToast, lang, recordRunOutcome]);
 
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [state.phase, state.day]);
-
-  // Celebrate audit arrival with SFX + stage popup
   useEffect(() => {
     if (state.phase !== 'audit' || !state.lastAudit) return;
     if (lastCelebratedAuditDayRef.current === state.lastAudit.day) return;
@@ -216,7 +213,11 @@ export function App() {
     if (!next) playTick();
   };
 
-  const handleStartNew = (difficulty: Difficulty = 'normal') => {
+  const handleLaunchRun = (opts: {
+    scenarioId: ScenarioId;
+    personaId: PersonaId;
+    difficulty: Difficulty;
+  }) => {
     clearSimTimers();
     setIsSimulating(false);
     lastCelebratedAuditDayRef.current = 0;
@@ -224,7 +225,7 @@ export function App() {
     unlockedAchievementIdsRef.current = new Set();
     platform.clearRun();
     playTick();
-    dispatch({ type: 'START_NEW_GAME', difficulty });
+    startNewGame(opts);
     if (!hasSeenQuickGuide()) {
       setShowGuideModal(true);
     }
@@ -242,24 +243,19 @@ export function App() {
         .map((a) => a.id),
     );
     playTick();
-    dispatch({ type: 'LOAD_SAVED_GAME', state: savedRun });
+    loadSavedGame(savedRun);
   };
 
   const handleUnlockRadar = () => {
     void runRewardedAd('forecast_radar', () => {
       playUpgradeBuilt();
       dispatch({ type: 'UNLOCK_FORECAST_RADAR' });
-      spawnPopup('📡 情报已解锁', 'amber', 72, 26);
-      showToast('未来 3 日行情雷达已解锁');
+      spawnPopup('📡 3D Radar', 'amber', 72, 26);
+      showToast(lang === 'en' ? '3-Day Market Radar Unlocked' : '未来 3 日行情雷达已解锁');
     });
   };
 
-  const preview = useMemo(() => {
-    if (state.phase === 'title') {
-      return estimateDecisionPreview(state, state.currentDecision);
-    }
-    return estimateDecisionPreview(state, state.currentDecision);
-  }, [state]);
+  const preview = useMemo(() => estimateDecisionPreview(state, state.currentDecision), [state]);
 
   const finishOpeningShow = useCallback(() => {
     clearSimTimers();
@@ -267,7 +263,7 @@ export function App() {
     setSimProgress(1);
     playAlert();
     dispatch({ type: 'CONFIRM_DECISION' });
-  }, [clearSimTimers]);
+  }, [clearSimTimers, dispatch]);
 
   const handleConfirmDecision = () => {
     if (isSimulating) return;
@@ -276,7 +272,7 @@ export function App() {
     setIsSimulating(true);
     setSimProgress(0.08);
 
-    const totalSteps = 10;
+    const totalSteps = 8;
     let step = 0;
 
     const intervalId = window.setInterval(() => {
@@ -284,25 +280,19 @@ export function App() {
       const pct = Math.min(1, 0.08 + (step / totalSteps) * 0.92);
       setSimProgress(pct);
 
-      if (step % 2 === 1) {
-        playRoomPop(step);
-      }
+      if (step % 2 === 1) playRoomPop(step);
       if (step === 2 && preview.groupRooms > 0) {
-        spawnPopup(`🚌 团单 +${preview.groupRooms}间`, 'cyan', 30, 52);
+        spawnPopup(`🚌 +${preview.groupRooms}`, 'cyan', 30, 52);
       } else if (step === 4) {
-        spawnPopup(`+¥${preview.effectiveAdr} 入住`, 'amber', 48, 46);
-      } else if (step === 6 && preview.estRestaurantHigh > 0) {
-        spawnPopup('🍽️ 西餐厅营业', 'amber', 32, 34);
-      } else if (step === 7 && preview.estMemberDemand > 0) {
-        spawnPopup('回头客免抽成', 'lime', 68, 40);
-      } else if (step === 8 && preview.estBranchProfit > 0) {
-        spawnPopup('🏢 分店联动分红', 'cyan', 70, 30);
+        spawnPopup(`¥${preview.effectiveAdr}`, 'amber', 48, 46);
+      } else if (step === 6 && preview.estMemberDemand > 0) {
+        spawnPopup(lang === 'en' ? 'Direct Members' : '会员直订免佣', 'lime', 68, 40);
       }
 
       if (step >= totalSteps) {
         finishOpeningShow();
       }
-    }, 150);
+    }, 120);
 
     simTimersRef.current.push(intervalId);
   };
@@ -321,16 +311,15 @@ export function App() {
     void runRewardedAd('bankruptcy_revival', () => {
       playUpgradeBuilt();
       dispatch({ type: 'REVIVE_WITH_AD' });
-      spawnPopup('+¥6,000 急救', 'lime', 50, 36);
-      showToast('白衣骑士应急注资 ¥6,000 已到账！');
+      spawnPopup('+¥6,000', 'lime', 50, 36);
+      showToast(lang === 'en' ? 'Bailout ¥6,000 received!' : '白衣骑士注资 ¥6,000 已到账！');
     });
   };
 
   const handleBuyUpgrade = (upgradeId: UpgradeId) => {
     playUpgradeBuilt();
     dispatch({ type: 'BUY_UPGRADE', upgradeId });
-    spawnPopup('✨ 设施升级完工', 'lime', 50, 34);
-    showToast('设施升级已完工并点亮酒店外观');
+    spawnPopup('✨ Upgrade', 'lime', 50, 34);
   };
 
   const handleRunExpansion = (expansionId: ExpansionActionId) => {
@@ -338,45 +327,47 @@ export function App() {
     if (offer.isMaxed || !offer.affordable || offer.lockReason) return;
     playUpgradeBuilt();
     dispatch({ type: 'RUN_EXPANSION', expansionId });
-    const popupLabel =
-      expansionId === 'expand_rooms'
-        ? '🏗️ 扩建客房完工'
-        : expansionId === 'renovate_rooms'
-          ? '✨ 翻新装修完工'
-          : expansionId === 'upgrade_restaurant'
-            ? '🍽️ 西餐厅已开业'
-            : '🏢 新分店已开业';
-    spawnPopup(popupLabel, 'lime', 50, 32);
-    showToast(`${offer.title}已竣工启用`);
+    spawnPopup(offer.icon, 'lime', 50, 32);
   };
 
   const handleRunMarketing = (actionId: MarketingActionId) => {
     playUpgradeBuilt();
     dispatch({ type: 'RUN_MARKETING_ACTION', actionId });
-    spawnPopup('📣 招揽老客已启动', 'amber', 54, 38);
-    showToast('招揽老客活动已启动');
+    spawnPopup('📣 Marketing', 'amber', 54, 38);
+  };
+
+  const handleReplyReview = (idx: number) => {
+    playTick();
+    replyGuestReview(idx);
+    spawnPopup('💬 ★+', 'lime', 56, 36);
+  };
+
+  const handleRunMaintenance = () => {
+    playUpgradeBuilt();
+    runFacilityMaintenance();
+    spawnPopup('🔧 +18%', 'lime', 50, 34);
   };
 
   const handleTakeLoan = () => {
     playTick();
     dispatch({ type: 'TAKE_BRIDGE_LOAN' });
-    spawnPopup('+¥6,000 借款', 'amber', 50, 40);
-    showToast('应急借款 ¥6,000 已到账，5 日后自动扣回');
+    spawnPopup('+¥6,000', 'amber', 50, 40);
   };
 
   const handleOpenLeaderboard = async () => {
     const ok = await platform.openLeaderboard();
     if (!ok) {
-      showToast('排行榜仅在 TapTap 客户端内可用');
+      showToast(lang === 'en' ? 'TapTap client only' : '排行榜仅在 TapTap 客户端内可用');
     }
   };
 
-  const inActiveRun =
-    state.phase !== 'title' && state.phase !== 'gameover' && state.phase !== 'victory';
+  const isWizard = state.phase === 'title';
+  const isEnd = state.phase === 'gameover' || state.phase === 'victory';
+  const inActiveRun = !isWizard && !isEnd;
 
   const stageMode: 'preview' | 'simulating' | 'event' | 'audit' = isSimulating
     ? 'simulating'
-    : state.phase === 'event'
+    : state.phase === 'event' || state.phase === 'event_result'
       ? 'event'
       : state.phase === 'audit'
         ? 'audit'
@@ -387,17 +378,16 @@ export function App() {
       <div className="stage-grid-overlay" aria-hidden="true" />
       <div className="stage-vignette" aria-hidden="true" />
 
-      <div className="game-shell">
+      <div
+        className={`game-shell ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
+      >
         <div className="laser-line-top" aria-hidden="true" />
 
-        {state.phase === 'title' && (
-          <TitleScreen
-            hasSavedRun={Boolean(savedRun)}
-            savedDay={savedRun?.day}
-            savedCash={savedRun?.cash}
-            records={records}
+        {isWizard && (
+          <StartWizard
+            savedRun={savedRun}
             isTapTap={platform.env === 'taptap'}
-            onStartNew={handleStartNew}
+            onLaunch={handleLaunchRun}
             onContinueRun={handleContinueRun}
             onOpenLeaderboard={handleOpenLeaderboard}
           />
@@ -417,78 +407,119 @@ export function App() {
                 playTick();
                 setShowGuideModal(true);
               }}
-            />
-            <HotelStage
-              state={state}
-              preview={preview}
-              mode={stageMode}
-              simProgress={simProgress}
-              floatingPopups={floatingPopups}
-              adBusy={adBusy}
-              onUnlockRadar={handleUnlockRadar}
-              onSkipSim={finishOpeningShow}
-              onInspectRoom={(text, tone) => {
+              onRetireEndless={() => {
                 playTick();
-                spawnPopup(text, tone, 50, 36);
+                retireEndless();
               }}
             />
+
+            <div className="run-workspace">
+              <div className="workspace-left">
+                <HotelStage
+                  state={state}
+                  preview={preview}
+                  mode={stageMode}
+                  simProgress={simProgress}
+                  floatingPopups={floatingPopups}
+                  adBusy={adBusy}
+                  onUnlockRadar={handleUnlockRadar}
+                  onSkipSim={finishOpeningShow}
+                  onInspectRoom={(text, tone) => {
+                    playTick();
+                    spawnPopup(text, tone, 50, 36);
+                  }}
+                />
+              </div>
+
+              <div className="workspace-right scrollbar-dark">
+                {(state.phase === 'morning' || state.phase === 'decision') &&
+                  (isSimulating ? (
+                    <section className="dock-body phase-enter" aria-live="polite">
+                      <div className="glass-card lime-edge" style={{ textAlign: 'center', padding: '26px 14px' }}>
+                        <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--lime-bright)' }}>
+                          🏨 {lang === 'en' ? 'Opening Check-In Desk...' : '正在开门迎客…'}
+                        </div>
+                        <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                          {lang === 'en'
+                            ? 'Guests are checking in across active channels'
+                            : '客人陆续办理入住中，即将结算今晚客流'}
+                        </div>
+                      </div>
+                    </section>
+                  ) : (
+                    <OperationsDock
+                      state={state}
+                      preview={preview}
+                      onUpdateDecision={(patch) => dispatch({ type: 'UPDATE_DECISION', patch })}
+                      onConfirmDecision={handleConfirmDecision}
+                    />
+                  ))}
+
+                {(state.phase === 'event' || state.phase === 'event_result') && state.currentEvent && (
+                  <EventPhase
+                    day={state.day}
+                    mode={state.phase}
+                    event={state.currentEvent}
+                    resolution={state.lastEventResolution}
+                    adBusy={adBusy}
+                    onSelectChoice={handleSelectEventChoice}
+                    onProceedToAudit={() => {
+                      playTick();
+                      dispatch({ type: 'PROCEED_TO_AUDIT' });
+                    }}
+                  />
+                )}
+
+                {state.phase === 'audit' && (
+                  <AuditPhase
+                    state={state}
+                    onBuyUpgrade={handleBuyUpgrade}
+                    onRunMarketing={handleRunMarketing}
+                    onRunExpansion={handleRunExpansion}
+                    onReplyReview={handleReplyReview}
+                    onRunMaintenance={handleRunMaintenance}
+                    onTakeBridgeLoan={handleTakeLoan}
+                    onAdvanceDay={() => {
+                      playTick();
+                      dispatch({ type: 'ADVANCE_NEXT_DAY' });
+                    }}
+                  />
+                )}
+              </div>
+            </div>
           </>
         )}
 
-        {(state.phase === 'morning' || state.phase === 'decision') &&
-          (isSimulating ? (
-            <section className="dock-body phase-enter" aria-live="polite">
-              <div className="glass-card lime-edge" style={{ textAlign: 'center', padding: '22px 14px' }}>
-                <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--lime-bright)' }}>
-                  🏨 正在开门迎客…
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                  客人陆续办理入住中，即将结算今晚客流
-                </div>
-              </div>
-            </section>
-          ) : (
-            <OperationsDock
-              state={state}
-              preview={preview}
-              onUpdateDecision={(patch) => dispatch({ type: 'UPDATE_DECISION', patch })}
-              onConfirmDecision={handleConfirmDecision}
-            />
-          ))}
-
-        {state.phase === 'event' && state.currentEvent && (
-          <EventPhase
-            day={state.day}
-            event={state.currentEvent}
-            adBusy={adBusy}
-            onSelectChoice={handleSelectEventChoice}
-          />
-        )}
-
-        {state.phase === 'audit' && (
-          <AuditPhase
-            state={state}
-            onBuyUpgrade={handleBuyUpgrade}
-            onRunMarketing={handleRunMarketing}
-            onRunExpansion={handleRunExpansion}
-            onTakeBridgeLoan={handleTakeLoan}
-            onAdvanceDay={() => {
-              playTick();
-              dispatch({ type: 'ADVANCE_NEXT_DAY' });
-            }}
-          />
-        )}
-
-        {(state.phase === 'gameover' || state.phase === 'victory') && (
+        {isEnd && (
           <FinalReport
             state={state}
             isTapTap={platform.env === 'taptap'}
-            onRestart={() => handleStartNew(state.difficulty ?? 'normal')}
+            onEnterEndless={() => {
+              playUpgradeBuilt();
+              enterEndlessMode();
+            }}
+            onRestart={() =>
+              handleLaunchRun({
+                scenarioId: state.scenarioId,
+                personaId: state.personaId,
+                difficulty: state.difficulty,
+              })
+            }
             onBackToTitle={() => {
               playTick();
-              dispatch({ type: 'RESET_TO_TITLE' });
+              resetToTitle();
             }}
             onOpenLeaderboard={handleOpenLeaderboard}
+          />
+        )}
+
+        {state.pendingQuarterBriefing && inActiveRun && (
+          <QuarterInflationModal
+            briefing={state.pendingQuarterBriefing}
+            onDismiss={() => {
+              playTick();
+              dismissQuarterBriefing();
+            }}
           />
         )}
 
@@ -515,6 +546,7 @@ export function App() {
 
         {showGuideModal && (
           <QuickGuideModal
+            personaId={state.personaId}
             onClose={() => {
               playTick();
               setShowGuideModal(false);
@@ -534,7 +566,7 @@ export function App() {
                   : {
                       rewarded: false,
                       cancelled: true,
-                      errorMessage: '提前退出广告，未发放本次奖励',
+                      errorMessage: lang === 'en' ? 'Ad skipped' : '提前退出广告，未发放奖励',
                     },
               );
             }}

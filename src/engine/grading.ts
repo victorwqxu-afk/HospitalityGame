@@ -1,13 +1,21 @@
-import { getDifficultyConfig, MAX_DAYS } from './constants';
+import { SCENARIOS } from '../data/scenarios';
+import { MAX_DAYS } from './constants';
 import { getHotelAssetValuation, getTotalRooms } from './expansions';
 import type { FinalGrade, FinalReportData, GameState } from './types';
 
 export function buildFinalReport(state: GameState): FinalReportData {
   const daysSurvived = state.history.length;
-  const isVictory = state.phase === 'victory' || (daysSurvived >= MAX_DAYS && state.cash >= 0);
+  const isEndless = Boolean(state.isEndless);
+  const quarter = state.quarter ?? 1;
+  const isVictory =
+    state.phase === 'victory' ||
+    (isEndless && daysSurvived >= MAX_DAYS && state.cash >= 0) ||
+    (daysSurvived >= MAX_DAYS && state.cash >= 0);
 
+  const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
   const totalOperatingProfit = state.history.reduce((sum, d) => sum + d.operatingProfit, 0);
-  const totalNetProfit = state.cash - getDifficultyConfig(state.difficulty).startCash;
+  const startCash = state.startingCash ?? scenario.initialCash;
+  const totalNetProfit = state.cash - startCash;
   const assetValuation = getHotelAssetValuation(state);
   const totalWealth = state.cash + assetValuation;
   const totalRooms = getTotalRooms(state);
@@ -33,75 +41,120 @@ export function buildFinalReport(state: GameState): FinalReportData {
     }
   }
 
+  // Scale targets lightly with scenario capacity & ADR baseline
+  const scaleFactor = Math.max(
+    0.8,
+    Math.min(1.85, (scenario.totalRooms * scenario.initialFairPrice) / (30 * 300)),
+  );
+  const sWealth = Math.round(135000 * scaleFactor);
+  const sRevpar = Math.round(scenario.initialFairPrice * 0.92);
+  const aWealth = Math.round(85000 * scaleFactor);
+  const aRevpar = Math.round(scenario.initialFairPrice * 0.78);
+  const bWealth = Math.round(48000 * scaleFactor);
+  const cWealth = Math.round(18000 * scaleFactor);
+
   let grade: FinalGrade;
   let title: string;
+  let titleEn: string;
   let subtitle: string;
+  let subtitleEn: string;
 
-  if (!isVictory || state.cash < 0) {
+  if (!isVictory && state.cash < 0) {
     grade = 'BANKRUPT';
     title = daysSurvived < 15 ? '现金断流创业者' : '黎明前惜败离场';
-    subtitle = `未能撑过第 ${Math.min(MAX_DAYS, state.day)} 天资产大考，栖梧公馆遗憾挂牌转让。`;
-  } else if (totalWealth >= 150000 && avgRevPAR >= 330 && state.rating >= 4.0) {
+    titleEn = daysSurvived < 15 ? 'Cash-Crunched Rookie' : 'Fell Before Dawn';
+    subtitle = `第 ${state.day} 天资金链断裂（${scenario.name.zh}），门店遗憾停业清算。`;
+    subtitleEn = `Cash ran out on Day ${state.day} in ${scenario.name.en}.`;
+  } else if (totalWealth >= sWealth && avgRevPAR >= sRevpar && state.rating >= 3.85) {
     grade = 'S';
-    title = branchCount > 0 ? '连锁酒店商业大亨' : '城市精品酒店传奇';
-    subtitle = '旺季精准提价、黄金周果断留房给回头客，把老店做成了城市印钞机！';
-  } else if (totalWealth >= 102000 && avgRevPAR >= 275) {
+    title = isEndless ? '跨周期酒店帝国教父' : branchCount > 0 ? '连锁酒店商业大亨' : '城市精品酒店传奇';
+    titleEn = isEndless ? 'Endless Inflation Titan' : branchCount > 0 ? 'Hotel Chain Tycoon' : 'Boutique Legend';
+    subtitle = isEndless
+      ? `挺进第 ${quarter} 季度无尽通胀狂潮并保持高额资产，真正的收益管理宗师！`
+      : '精准动态定价搭配直订私域护城河，把公馆做成了超级印钞机！';
+    subtitleEn = isEndless
+      ? `Conquered Quarter ${quarter} rent inflation with massive wealth!`
+      : 'Mastered dynamic pricing and direct-channel loyalty for peak profitability!';
+  } else if (totalWealth >= aWealth && avgRevPAR >= aRevpar) {
     grade = 'A';
     title = '金牌酒店大掌柜';
-    subtitle = '装修翻新与回头客齐头并进，从容迈过半月房租大关并收获丰厚资产！';
-  } else if (totalWealth >= 58000) {
+    titleEn = 'Master General Manager';
+    subtitle = '从容迈过刚性账单大关并积累丰厚固定资产，收益表现十分亮眼！';
+    subtitleEn = 'Navigated every bill milestone smoothly and built lasting hotel value!';
+  } else if (totalWealth >= bWealth) {
     grade = 'B';
     title = '稳健盈利实干店长';
-    subtitle = '稳稳守住现金流并积累了不错口碑，已是成熟的城市精品酒店主理人。';
-  } else if (totalWealth >= 24000) {
+    titleEn = 'Profitable Operator';
+    subtitle = '稳稳守住现金流并积累了扎实会员口碑，已是成熟的精品酒店主理人。';
+    subtitleEn = 'Protected cash flow and grew loyal regulars across all market cycles.';
+  } else if (totalWealth >= cWealth) {
     grade = 'C';
     title = '精打细算守成店主';
-    subtitle = '顶住 30 天风浪顺利通关，虽未大举扩张，但成功守住了门店火种。';
+    titleEn = 'Scrappy Survivor';
+    subtitle = `顶住 ${daysSurvived} 天风浪守住现金流火种，下次可以更果断扩张！`;
+    subtitleEn = `Survived ${daysSurvived} days with cash intact—ready for bolder expansion next run!`;
   } else {
     grade = 'D';
-    title = '帮平台打工的老板';
-    subtitle = '忙活一整个月几乎全在交房租和平台抽成，下次记得多攒点回头客！';
+    title = '帮房东打工的老板';
+    titleEn = 'Working for the Landlord';
+    subtitle = '辛苦营业却几乎全在填房租和佣金，下次多攒回头客与设施溢价吧！';
+    subtitleEn = 'Scraped by paying rent & commissions—focus on members and fair-rate upgrades next time!';
   }
 
   const insights: string[] = [];
+  const insightsI18n: Array<{ zh: string; en: string }> = [];
 
-  if (branchCount > 0 || restaurantLevel > 0 || totalRooms > 30) {
-    const parts: string[] = [];
-    if (totalRooms > 30) parts.push(`扩建至 ${totalRooms} 间房`);
-    if (restaurantLevel > 0) parts.push('开设了西餐厅');
-    if (branchCount > 0) parts.push(`连开 ${branchCount} 家分店`);
-    insights.push(`规模扩张成效显著：本月${parts.join('、')}，门店固定资产估值达到 ¥${assetValuation.toLocaleString()}。`);
+  if (isEndless) {
+    const lineZh = `无尽通胀征程：累计存活 ${daysSurvived} 天（第 ${quarter} 季度，日租通胀达 ${(state.inflationMultiplier ?? 1).toFixed(2)}x）。`;
+    const lineEn = `Endless Run: Survived ${daysSurvived} days through Q${quarter} (${(state.inflationMultiplier ?? 1).toFixed(2)}x rent inflation).`;
+    insights.push(lineZh);
+    insightsI18n.push({ zh: lineZh, en: lineEn });
+  }
+
+  if (branchCount > 0 || restaurantLevel > 0 || totalRooms > (state.baseTotalRooms ?? 30)) {
+    const partsZh: string[] = [];
+    const partsEn: string[] = [];
+    if (totalRooms > (state.baseTotalRooms ?? 30)) {
+      partsZh.push(`扩建至 ${totalRooms} 间房`);
+      partsEn.push(`expanded to ${totalRooms} rooms`);
+    }
+    if (restaurantLevel > 0) {
+      partsZh.push('开设西餐厅');
+      partsEn.push('opened the bistro');
+    }
+    if (branchCount > 0) {
+      partsZh.push(`连开 ${branchCount} 家分店`);
+      partsEn.push(`launched ${branchCount} branch(es)`);
+    }
+    const lineZh = `规模扩张成效显著：本局${partsZh.join('、')}，固定资产估值 ¥${assetValuation.toLocaleString()}。`;
+    const lineEn = `Scale Growth: ${partsEn.join(', ')}, building ¥${assetValuation.toLocaleString()} in asset value.`;
+    insights.push(lineZh);
+    insightsI18n.push({ zh: lineZh, en: lineEn });
   }
 
   if (state.totalCommissionSaved >= 5000) {
-    insights.push(
-      `留房给回头客很划算：靠免抽成直接订房，累计省下 ¥${state.totalCommissionSaved.toLocaleString()} 平台费用。`,
-    );
-  } else if (state.totalCommissionPaid >= 10000) {
-    insights.push(
-      `平台依赖偏高：本月向订房平台缴纳高达 ¥${state.totalCommissionPaid.toLocaleString()} 抽成，下次早点发优惠券攒回头客！`,
-    );
-  }
-
-  const turnedAwayTotal = state.history.reduce((s, d) => s + d.memberTurnedAway, 0);
-  if (turnedAwayTotal >= 15) {
-    insights.push(
-      `客源浪费提醒：全月共有 ${turnedAwayTotal} 位免抽成回头客因满房被迫拒单，旺季记得少放点房给平台！`,
-    );
-  } else if (peakRevPAR >= 400) {
-    insights.push(
-      `巅峰创收时刻：第 ${peakRevPARDay} 天单房平均收益高达 ¥${peakRevPAR}，旺季提价非常有魄力！`,
-    );
+    const lineZh = `直订省佣金显威：靠自有会员与直订散客，累计省下 ¥${state.totalCommissionSaved.toLocaleString()} 平台佣金。`;
+    const lineEn = `Direct Channel Savings: Saved ¥${state.totalCommissionSaved.toLocaleString()} in OTA commissions via direct bookings.`;
+    insights.push(lineZh);
+    insightsI18n.push({ zh: lineZh, en: lineEn });
+  } else if (peakRevPAR >= scenario.initialFairPrice * 1.15) {
+    const lineZh = `巅峰创收时刻：第 ${peakRevPARDay} 天单房收益高达 ¥${peakRevPAR}，旺季提价时机抓得精准！`;
+    const lineEn = `Peak Harvest: Hit ¥${peakRevPAR} RevPAR on Day ${peakRevPARDay} with sharp peak pricing!`;
+    insights.push(lineZh);
+    insightsI18n.push({ zh: lineZh, en: lineEn });
   }
 
   if (insights.length === 0) {
-    insights.push('盯紧第 10 天卫生质检和第 15 天房租大关，淡季接团、旺季留房给老客与开西餐厅都能快速滚雪球。');
+    const lineZh = '盯紧每周期第 10、20 天刚性账单日留足现金，淡季接团、旺季靠会员与提价快速滚雪球。';
+    const lineEn = 'Keep cash reserves ready before Cycle Days 10 & 20, take off-peak groups, and push peak rates.';
+    insights.push(lineZh);
+    insightsI18n.push({ zh: lineZh, en: lineEn });
   }
 
   const score = Math.max(
     0,
     Math.round(
-      daysSurvived * 300 +
+      daysSurvived * 320 +
         Math.max(0, totalWealth) * 0.35 +
         avgRevPAR * 16 +
         state.rating * 800,
@@ -111,8 +164,12 @@ export function buildFinalReport(state: GameState): FinalReportData {
   return {
     grade,
     title,
+    titleI18n: { zh: title, en: titleEn },
     subtitle,
+    subtitleI18n: { zh: subtitle, en: subtitleEn },
     isVictory,
+    isEndless,
+    quarter,
     daysSurvived,
     endingCash: state.cash,
     assetValuation,
@@ -134,6 +191,7 @@ export function buildFinalReport(state: GameState): FinalReportData {
     ownedUpgradesCount: state.ownedUpgrades.length,
     adsWatchedCount: state.adsWatchedCount,
     insights: insights.slice(0, 3),
+    insightsI18n: insightsI18n.slice(0, 3),
     score,
   };
 }

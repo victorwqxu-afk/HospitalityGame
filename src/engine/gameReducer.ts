@@ -1,25 +1,31 @@
-import { generate30DaySchedule } from './calendar';
+import { PERSONAS, type PersonaId } from '../data/personas';
+import { SCENARIOS, type ScenarioId } from '../data/scenarios';
+import { generateQuarterSchedule } from './calendar';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
   BRIDGE_LOAN_PRINCIPAL,
   BRIDGE_LOAN_REPAY,
   BRIDGE_LOAN_TERM_DAYS,
+  ENDLESS_BILL_INFLATION_RATE,
+  ENDLESS_FC_INFLATION_RATE,
+  ENDLESS_QUARTER_DEMAND_PRESSURE,
   FORECAST_RADAR_COOLDOWN_DAYS,
   FORECAST_RADAR_LOOKAHEAD_DAYS,
-  getDifficultyConfig,
-  INITIAL_FAIR_PRICE,
-  INITIAL_MEMBER_POOL,
-  INITIAL_RATING,
+  INITIAL_FACILITY_CONDITION,
+  MAINTENANCE_COST,
+  MAINTENANCE_RESTORE,
   MAX_DAYS,
   MIN_ADR,
+  MIN_OTA_COMMISSION_RATE,
   REVIVAL_CASH_AMOUNT,
-  TOTAL_ROOMS,
+  getDifficultyConfig,
 } from './constants';
 import {
   clamp,
   getBuffSummary,
   getEffectiveAdrCeiling,
   getMarketFairPrice,
+  isOtaLocked,
   roundRating,
   simulateDaySettlement,
 } from './economy';
@@ -34,87 +40,156 @@ import {
 } from './expansions';
 import type {
   ActiveBuff,
+  ActiveModifier,
   DailyDecision,
+  Difficulty,
   ExpansionActionId,
   GameEvent,
   GameState,
-  Difficulty,
   MarketingActionId,
+  QuarterBriefing,
   UpgradeId,
 } from './types';
 import { MARKETING_ACTIONS, UPGRADES } from './upgrades';
 
+export interface StartGameOptions {
+  scenarioId?: ScenarioId;
+  personaId?: PersonaId;
+  difficulty?: Difficulty;
+}
+
 export type GameAction =
-  | { type: 'START_NEW_GAME'; seed?: number; difficulty?: Difficulty }
+  | {
+      type: 'START_NEW_GAME';
+      seed?: number;
+      scenarioId?: ScenarioId;
+      personaId?: PersonaId;
+      difficulty?: Difficulty;
+    }
   | { type: 'LOAD_SAVED_GAME'; state: GameState }
   | { type: 'UNLOCK_FORECAST_RADAR' }
   | { type: 'PROCEED_TO_DECISION' }
   | { type: 'UPDATE_DECISION'; patch: Partial<DailyDecision> }
   | { type: 'CONFIRM_DECISION' }
   | { type: 'RESOLVE_EVENT_CHOICE'; choiceId: string; usedAd: boolean }
+  | { type: 'PROCEED_TO_AUDIT' }
   | { type: 'REVIVE_WITH_AD' }
   | { type: 'ACCEPT_BANKRUPTCY' }
   | { type: 'BUY_UPGRADE'; upgradeId: UpgradeId }
   | { type: 'RUN_EXPANSION'; expansionId: ExpansionActionId }
   | { type: 'RUN_MARKETING_ACTION'; actionId: MarketingActionId }
+  | { type: 'REPLY_GUEST_REVIEW'; reviewIndex: number }
+  | { type: 'RUN_FACILITY_MAINTENANCE' }
   | { type: 'TAKE_BRIDGE_LOAN' }
   | { type: 'ADVANCE_NEXT_DAY' }
+  | { type: 'ENTER_ENDLESS_MODE' }
+  | { type: 'RETIRE_ENDLESS' }
+  | { type: 'DISMISS_QUARTER_BRIEFING' }
   | { type: 'RESET_TO_TITLE' };
 
 function computeDefaultDecisionForDay(state: GameState): DailyDecision {
   const schedule = state.schedule[state.day - 1];
-  const buff = getBuffSummary(state.activeBuffs);
+  const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
   const totalRooms = getTotalRooms(state);
   const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
   const marketFair = getMarketFairPrice(state, schedule);
   const adrCeiling = getEffectiveAdrCeiling(state, schedule);
   const adr = clamp(Math.round(marketFair / 10) * 10, MIN_ADR, adrCeiling);
 
-  const defaultAcceptGroup = false;
-  const reservedForMembers =
-    state.memberPool >= 10 &&
-    (schedule.conditionId === 'concert' || schedule.conditionId === 'expo')
-      ? Math.min(availableRooms, Math.round(state.memberPool * 0.85))
-      : 0;
-  const otaQuota = Math.max(0, availableRooms - reservedForMembers);
+  const otaLocked = isOtaLocked(state);
+  let otaQuota = 0;
+  if (!otaLocked) {
+    const reservedForMembers =
+      state.memberPool >= 15 &&
+      (schedule.conditionId === 'concert' || schedule.conditionId === 'expo')
+        ? Math.min(availableRooms, Math.round(state.memberPool * 0.2))
+        : 0;
+    otaQuota = Math.max(0, availableRooms - reservedForMembers);
+  }
 
   return {
     adr,
     otaQuota,
-    acceptGroup: defaultAcceptGroup,
+    acceptGroup: false,
     staffMode: 'standard',
   };
 }
 
 export function createInitialGameState(
   seed = Date.now() & 0x7fffffff,
-  difficulty: Difficulty = 'normal',
+  options?: Difficulty | StartGameOptions,
 ): GameState {
-  const normalizedSeed = seed === 0 ? 20261214 : seed;
-  const { schedule, rngState } = generate30DaySchedule(normalizedSeed);
+  const opts: StartGameOptions =
+    typeof options === 'string' ? { difficulty: options } : options ?? {};
+
+  const scenarioId: ScenarioId =
+    opts.scenarioId && SCENARIOS[opts.scenarioId] ? opts.scenarioId : 'old_town';
+  const personaId: PersonaId =
+    opts.personaId && PERSONAS[opts.personaId] ? opts.personaId : 'auditor';
+  const difficulty: Difficulty =
+    opts.difficulty === 'hard' || opts.difficulty === 'hell' ? opts.difficulty : 'standard';
+
+  const scenario = SCENARIOS[scenarioId];
+  const persona = PERSONAS[personaId];
+  const diff = getDifficultyConfig(difficulty);
+
+  const normalizedSeed = seed === 0 ? 20261215 : seed;
+  const { schedule, rngState } = generateQuarterSchedule(normalizedSeed, scenario, 1, 1);
+
+  const startingCash = Math.max(1000, scenario.initialCash + diff.cashOffset + persona.cashDelta);
+  const baseOtaCommissionRate = Math.max(
+    persona.otaCommissionFloor ?? MIN_OTA_COMMISSION_RATE,
+    Math.round((scenario.otaCommissionRate + persona.otaCommissionDelta) * 1000) / 1000,
+  );
+  const initialRating = roundRating(scenario.initialReputation + persona.reputationDelta);
+  const maxPool = Math.max(150, scenario.totalRooms * 6);
+  const initialMembers = Math.min(
+    maxPool,
+    Math.max(1, scenario.initialMemberPool + persona.memberPoolDelta),
+  );
 
   const baseState: GameState = {
     seed: normalizedSeed,
+    scenarioId,
+    personaId,
+    difficulty,
     rngState,
     phase: 'morning',
     day: 1,
-    difficulty,
-    cash: getDifficultyConfig(difficulty).startCash,
-    rating: INITIAL_RATING,
-    fairPrice: INITIAL_FAIR_PRICE,
-    memberPool: INITIAL_MEMBER_POOL,
+    quarter: 1,
+    isEndless: false,
+    inflationMultiplier: 1,
+    billInflationMultiplier: 1,
+    startingCash,
+    baseTotalRooms: scenario.totalRooms,
+    baseVcPerRoom: scenario.variableCostPerRoom,
+    baseFcPerDay: scenario.dailyFixedCost,
+    baseBillDayAmount: scenario.billDayAmount,
+    baseOtaCommissionRate,
+    cash: startingCash,
+    rating: initialRating,
+    otaScore: scenario.initialOtaScore,
+    otaRelation: 60,
+    facilityCondition: INITIAL_FACILITY_CONDITION,
+    fairPrice: scenario.initialFairPrice,
+    memberPool: initialMembers,
     extraRooms: 0,
     renovationLevel: 0,
     restaurantLevel: 0,
     branchCount: 0,
+    otaThrottleImmunityLeft: persona.otaThrottleImmunityCharges,
     schedule,
     ownedUpgrades: [],
     activeBuffs: [],
+    activeModifiers: [],
+    accountsReceivable: [],
+    deferredBills: [],
+    pendingQuarterBriefing: null,
     bridgeLoan: null,
     usedEventIds: [],
     currentDecision: {
-      adr: INITIAL_FAIR_PRICE,
-      otaQuota: TOTAL_ROOMS,
+      adr: scenario.initialFairPrice,
+      otaQuota: persona.otaLockedUntilDay >= 1 ? 0 : scenario.totalRooms,
       acceptGroup: false,
       staffMode: 'standard',
     },
@@ -123,6 +198,8 @@ export function createInitialGameState(
     lastAudit: null,
     history: [],
     marketingUsedToday: null,
+    repliedReviewIndices: [],
+    maintenanceUsedToday: false,
     forecastUnlockedUntilDay: 0,
     forecastRadarCooldownUntilDay: 0,
     revivalUsed: false,
@@ -139,7 +216,7 @@ export function createInitialGameState(
 }
 
 export function createTitleState(): GameState {
-  const state = createInitialGameState(20261214);
+  const state = createInitialGameState(20261215);
   return {
     ...state,
     phase: 'title',
@@ -151,10 +228,52 @@ function mergeOrPushBuff(existing: ActiveBuff[], incoming: ActiveBuff): ActiveBu
   return [...filtered, incoming];
 }
 
+function mergeOrPushModifier(
+  existing: ActiveModifier[],
+  incoming: ActiveModifier,
+): ActiveModifier[] {
+  const filtered = existing.filter((m) => m.id !== incoming.id);
+  return [...filtered, incoming];
+}
+
+function buildQuarterBriefing(
+  state: GameState,
+  nextQuarter: number,
+  nextDay: number,
+  nextInflationMult: number,
+  nextBillMult: number,
+): QuarterBriefing {
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
+  const prevDailyFc = Math.round(
+    state.baseFcPerDay * persona.fcMultiplier * (state.inflationMultiplier ?? 1),
+  );
+  const newDailyFc = Math.round(state.baseFcPerDay * persona.fcMultiplier * nextInflationMult);
+  const prevBillAmount = Math.round(
+    state.baseBillDayAmount * (state.billInflationMultiplier ?? 1),
+  );
+  const newBillAmount = Math.round(state.baseBillDayAmount * nextBillMult);
+
+  return {
+    quarter: nextQuarter,
+    day: nextDay,
+    prevDailyFc,
+    newDailyFc,
+    prevBillAmount,
+    newBillAmount,
+    inflationMultiplier: nextInflationMult,
+    billInflationMultiplier: nextBillMult,
+    demandPressurePenalty: (nextQuarter - 1) * ENDLESS_QUARTER_DEMAND_PRESSURE,
+  };
+}
+
 export function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
     case 'START_NEW_GAME': {
-      return createInitialGameState(action.seed ?? (Date.now() & 0x7fffffff), action.difficulty ?? 'normal');
+      return createInitialGameState(action.seed ?? (Date.now() & 0x7fffffff), {
+        scenarioId: action.scenarioId,
+        personaId: action.personaId,
+        difficulty: action.difficulty,
+      });
     }
 
     case 'LOAD_SAVED_GAME': {
@@ -171,7 +290,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return {
         ...state,
         forecastUnlockedUntilDay: Math.min(
-          MAX_DAYS,
+          state.schedule.length,
           state.day + FORECAST_RADAR_LOOKAHEAD_DAYS,
         ),
         forecastRadarCooldownUntilDay: state.day + FORECAST_RADAR_COOLDOWN_DAYS,
@@ -191,10 +310,11 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case 'UPDATE_DECISION': {
       if (state.phase !== 'morning' && state.phase !== 'decision') return state;
       const schedule = state.schedule[state.day - 1];
-      const buff = getBuffSummary(state.activeBuffs);
+      const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
       const totalRooms = getTotalRooms(state);
       const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
       const adrCeiling = getEffectiveAdrCeiling(state, schedule);
+      const otaLocked = isOtaLocked(state);
 
       const merged: DailyDecision = {
         ...state.currentDecision,
@@ -212,7 +332,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const maxOta = Math.max(0, availableRooms - groupRooms);
 
       merged.adr = clamp(merged.adr, MIN_ADR, adrCeiling);
-      merged.otaQuota = clamp(merged.otaQuota, 0, maxOta);
+      merged.otaQuota = otaLocked ? 0 : clamp(merged.otaQuota, 0, maxOta);
       if (
         merged.staffMode !== 'lean' &&
         merged.staffMode !== 'standard' &&
@@ -259,18 +379,23 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       );
 
       let nextSchedule = state.schedule;
-      if (resolved.setNextDayCondition && state.day < MAX_DAYS) {
+      if (resolved.setNextDayCondition && state.day < state.schedule.length) {
         nextSchedule = state.schedule.map((item, idx) =>
           idx === state.day
             ? {
                 ...item,
                 conditionId: resolved.setNextDayCondition!,
                 morningHeadline: '昨晚演唱会官宣加场！大批歌迷连夜抢房，今天房间格外抢手！',
+                morningHeadlineI18n: {
+                  zh: '昨晚演唱会官宣加场！大批歌迷连夜抢房，今天房间格外抢手！',
+                  en: 'Surprise concert encore announced! Fans are sweeping every room tonight!',
+                },
               }
             : item,
         );
       }
 
+      // Settle bridge loan, due receivables, and due deferred bills landing on state.day
       let loanRepaidAmount = 0;
       let nextLoan = state.bridgeLoan;
       if (state.bridgeLoan && state.day >= state.bridgeLoan.dueDay) {
@@ -278,14 +403,54 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         nextLoan = null;
       }
 
+      let receivableCollectedAmount = 0;
+      const remainingReceivables = (state.accountsReceivable ?? []).filter((item) => {
+        if (item.dueDay <= state.day) {
+          receivableCollectedAmount += item.amount;
+          return false;
+        }
+        return true;
+      });
+      if (resolved.newReceivable) {
+        remainingReceivables.push(resolved.newReceivable);
+      }
+
+      let deferredBillPaidAmount = 0;
+      const remainingDeferredBills = (state.deferredBills ?? []).filter((bill) => {
+        if (bill.dueDay <= state.day) {
+          deferredBillPaidAmount += bill.amount;
+          return false;
+        }
+        return true;
+      });
+      if (resolved.newDeferredBill) {
+        remainingDeferredBills.push(resolved.newDeferredBill);
+      }
+
+      let nextModifiers = [...(state.activeModifiers ?? [])];
+      for (const mod of resolved.newModifiers) {
+        nextModifiers = mergeOrPushModifier(nextModifiers, {
+          ...mod,
+          remainingDays: mod.remainingDays,
+        });
+      }
+
       const settled = simulateDaySettlement(
-        state,
+        {
+          ...state,
+          activeModifiers: nextModifiers,
+        },
         state.currentDecision,
         resolved.dayEffects,
         resolved.resolution,
-        loanRepaidAmount,
+        {
+          loanRepaidAmount,
+          receivableCollectedAmount,
+          deferredBillPaidAmount,
+        },
       );
 
+      // Buffs granted post-settlement tick once in ADVANCE_NEXT_DAY before Day+1
       let nextActiveBuffs = [...state.activeBuffs];
       if (resolved.grantBuff) {
         nextActiveBuffs = mergeOrPushBuff(nextActiveBuffs, {
@@ -300,27 +465,44 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         });
       }
 
-      const pendingBankruptcy = settled.nextCash < 0;
-
       return {
         ...state,
-        phase: 'audit',
+        phase: 'event_result',
         rngState: resolved.rngState,
         schedule: nextSchedule,
         cash: settled.nextCash,
         rating: settled.nextRating,
+        otaScore: settled.nextOtaScore,
+        otaRelation: settled.nextOtaRelation,
+        facilityCondition: settled.nextFacilityCondition,
         fairPrice: settled.nextFairPrice,
         memberPool: settled.nextMemberPool,
+        otaThrottleImmunityLeft: Math.max(
+          0,
+          (state.otaThrottleImmunityLeft ?? 0) - (resolved.consumedOtaImmunity ? 1 : 0),
+        ),
         bridgeLoan: nextLoan,
+        accountsReceivable: remainingReceivables,
+        deferredBills: remainingDeferredBills,
         activeBuffs: nextActiveBuffs,
+        activeModifiers: nextModifiers,
         lastEventResolution: resolved.resolution,
         lastAudit: settled.audit,
         history: [...state.history, settled.audit],
-        pendingBankruptcy,
+        pendingBankruptcy: false,
         adsWatchedCount: state.adsWatchedCount + (action.usedAd ? 1 : 0),
         totalCommissionPaid: state.totalCommissionPaid + settled.audit.commission,
         totalCommissionSaved:
           state.totalCommissionSaved + settled.audit.commissionSavedByMembers,
+      };
+    }
+
+    case 'PROCEED_TO_AUDIT': {
+      if (state.phase !== 'event_result') return state;
+      return {
+        ...state,
+        phase: 'audit',
+        pendingBankruptcy: state.cash < 0,
       };
     }
 
@@ -387,6 +569,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           cash: state.cash - tier.cost,
           renovationLevel: level + 1,
           rating: roundRating(state.rating + tier.instantRating),
+          facilityCondition: Math.min(100, Math.round((state.facilityCondition + 35) * 10) / 10),
         };
       }
 
@@ -433,26 +616,35 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (action.actionId === 'frontdesk_gift') {
         nextBuffs = mergeOrPushBuff(nextBuffs, {
           id: 'mkt_frontdesk_gift',
-          label: '伴手礼留老客',
-          description: '离店客人扫码关注成为回头客比例 +25%',
+          label: '伴手礼留会员',
+          labelI18n: { zh: '伴手礼留会员', en: 'Welcome Gift Conversion' },
+          description: '离店客人注册直订会员比例大幅提升',
+          descriptionI18n: {
+            zh: '离店客人注册直订会员比例 +25%',
+            en: '+25% member signup rate tomorrow',
+          },
           remainingDays: 2,
           conversionRateBonus: 0.25,
         });
       } else if (action.actionId === 'member_coupon') {
-        nextPool = Math.min(maxPool, Math.round((nextPool + 1.0) * 10) / 10);
+        nextPool = Math.min(maxPool, Math.round((nextPool + 4) * 10) / 10);
         nextBuffs = mergeOrPushBuff(nextBuffs, {
           id: 'mkt_member_coupon',
-          label: '老客专享优惠券',
-          description: '明天回头客订房需求 +45%',
+          label: '会员专享券',
+          labelI18n: { zh: '会员专享券', en: 'Member Vouchers' },
+          description: '明日会员直订需求 +45%',
+          descriptionI18n: { zh: '明日会员直订需求 +45%', en: '+45% direct member demand tomorrow' },
           remainingDays: 2,
           memberDemandMultMod: 0.45,
         });
       } else if (action.actionId === 'xhs_campaign') {
-        nextPool = Math.min(maxPool, Math.round((nextPool + 1.5) * 10) / 10);
+        nextPool = Math.min(maxPool, Math.round((nextPool + 6) * 10) / 10);
         nextBuffs = mergeOrPushBuff(nextBuffs, {
           id: 'mkt_xhs_campaign',
-          label: '同城探店推广',
-          description: '未来2天整体订房客流 +20%',
+          label: '同城种草推广',
+          labelI18n: { zh: '同城种草推广', en: 'Social Discovery Push' },
+          description: '未来 2 天全店订房客流 +20%',
+          descriptionI18n: { zh: '未来 2 天整体订房客流 +20%', en: '+20% hotel demand for 2 days' },
           remainingDays: 3,
           demandMultMod: 0.2,
         });
@@ -467,10 +659,39 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       };
     }
 
+    case 'REPLY_GUEST_REVIEW': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const replied = state.repliedReviewIndices ?? [];
+      if (replied.includes(action.reviewIndex)) return state;
+      const persona = PERSONAS[state.personaId ?? 'auditor'];
+      const gain = Math.round(0.04 * persona.reviewReplyBonusMultiplier * 100) / 100;
+      return {
+        ...state,
+        rating: roundRating(state.rating + gain),
+        repliedReviewIndices: [...replied, action.reviewIndex],
+      };
+    }
+
+    case 'RUN_FACILITY_MAINTENANCE': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      if (state.maintenanceUsedToday || state.cash < MAINTENANCE_COST || state.facilityCondition >= 100) {
+        return state;
+      }
+      return {
+        ...state,
+        cash: state.cash - MAINTENANCE_COST,
+        facilityCondition: Math.min(
+          100,
+          Math.round((state.facilityCondition + MAINTENANCE_RESTORE) * 10) / 10,
+        ),
+        maintenanceUsedToday: true,
+      };
+    }
+
     case 'TAKE_BRIDGE_LOAN': {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
       if (state.bridgeLoan || state.cash >= BRIDGE_LOAN_CASH_THRESHOLD) return state;
-      if (state.day > MAX_DAYS - BRIDGE_LOAN_TERM_DAYS) return state;
+      if (!state.isEndless && state.day > MAX_DAYS - BRIDGE_LOAN_TERM_DAYS) return state;
 
       return {
         ...state,
@@ -483,10 +704,82 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       };
     }
 
+    case 'ENTER_ENDLESS_MODE': {
+      if (state.phase !== 'victory' || state.isEndless || state.cash < 0) return state;
+      const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
+      const nextDay = MAX_DAYS + 1; // Day 31
+      const nextQuarter = 2;
+      const nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+      const nextBillInflation = Number(Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+
+      const nextBuffs = state.activeBuffs
+        .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
+        .filter((b) => b.remainingDays > 0);
+      const nextModifiers = (state.activeModifiers ?? [])
+        .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
+        .filter((m) => m.remainingDays > 0);
+
+      let schedule = [...state.schedule];
+      if (schedule.length < nextDay + 29) {
+        const q2 = generateQuarterSchedule(state.seed, scenario, nextDay, nextQuarter);
+        schedule = [...schedule, ...q2.schedule];
+      }
+
+      const briefing = buildQuarterBriefing(
+        state,
+        nextQuarter,
+        nextDay,
+        nextInflation,
+        nextBillInflation,
+      );
+
+      const nextState: GameState = {
+        ...state,
+        phase: 'morning',
+        isEndless: true,
+        day: nextDay,
+        quarter: nextQuarter,
+        inflationMultiplier: nextInflation,
+        billInflationMultiplier: nextBillInflation,
+        schedule,
+        activeBuffs: nextBuffs,
+        activeModifiers: nextModifiers,
+        pendingQuarterBriefing: briefing,
+        currentEvent: null,
+        lastEventResolution: null,
+        marketingUsedToday: null,
+        repliedReviewIndices: [],
+        maintenanceUsedToday: false,
+      };
+
+      return {
+        ...nextState,
+        currentDecision: computeDefaultDecisionForDay(nextState),
+      };
+    }
+
+    case 'DISMISS_QUARTER_BRIEFING': {
+      if (!state.pendingQuarterBriefing) return state;
+      return {
+        ...state,
+        pendingQuarterBriefing: null,
+      };
+    }
+
+    case 'RETIRE_ENDLESS': {
+      if (!state.isEndless) return state;
+      return {
+        ...state,
+        phase: 'victory',
+        pendingQuarterBriefing: null,
+        pendingBankruptcy: false,
+      };
+    }
+
     case 'ADVANCE_NEXT_DAY': {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
 
-      if (state.day >= MAX_DAYS) {
+      if (!state.isEndless && state.day >= MAX_DAYS) {
         return {
           ...state,
           phase: 'victory',
@@ -497,16 +790,53 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const nextBuffs = state.activeBuffs
         .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
         .filter((b) => b.remainingDays > 0);
+      const nextModifiers = (state.activeModifiers ?? [])
+        .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
+        .filter((m) => m.remainingDays > 0);
 
       const nextDay = state.day + 1;
+      const nextQuarter = Math.floor((nextDay - 1) / 30) + 1;
+      const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
+
+      let nextSchedule = state.schedule;
+      if (nextDay > nextSchedule.length) {
+        const startOfQuarter = (nextQuarter - 1) * 30 + 1;
+        const added = generateQuarterSchedule(state.seed, scenario, startOfQuarter, nextQuarter);
+        nextSchedule = [...nextSchedule, ...added.schedule];
+      }
+
+      let nextInflation = state.inflationMultiplier ?? 1;
+      let nextBillInflation = state.billInflationMultiplier ?? 1;
+      let pendingBriefing = state.pendingQuarterBriefing;
+
+      if (nextQuarter > (state.quarter ?? 1)) {
+        nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+        nextBillInflation = Number(Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+        pendingBriefing = buildQuarterBriefing(
+          state,
+          nextQuarter,
+          nextDay,
+          nextInflation,
+          nextBillInflation,
+        );
+      }
+
       const preliminaryState: GameState = {
         ...state,
         phase: 'morning',
         day: nextDay,
+        quarter: nextQuarter,
+        inflationMultiplier: nextInflation,
+        billInflationMultiplier: nextBillInflation,
+        schedule: nextSchedule,
         activeBuffs: nextBuffs,
+        activeModifiers: nextModifiers,
+        pendingQuarterBriefing: pendingBriefing,
         currentEvent: null,
         lastEventResolution: null,
         marketingUsedToday: null,
+        repliedReviewIndices: [],
+        maintenanceUsedToday: false,
       };
 
       return {

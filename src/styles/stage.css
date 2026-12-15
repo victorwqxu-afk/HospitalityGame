@@ -497,7 +497,7 @@
 }
 
 .lobby-doors {
-  width: 40px;
+  width: 52px;
   height: 21px;
   margin-top: 5px;
   background: linear-gradient(180deg, #2563eb 0%, #1e40af 100%);
@@ -507,10 +507,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 800;
   color: #ffffff;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 .restaurant-wing {

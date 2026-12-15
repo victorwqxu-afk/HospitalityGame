@@ -1,193 +1,230 @@
-import { getDifficultyConfig, DAY10_INSPECTION_FINE, DAY15_RENT_AMOUNT, MARKET_CONDITIONS, MAX_DAYS } from './constants';
-import type { ResolvedDayEffects } from './economy';
-import { EMPTY_RESOLVED_EFFECTS } from './economy';
+import { PERSONAS } from '../data/personas';
+import { SCENARIOS, type LocalizedText, type ScenarioEvent } from '../data/scenarios';
+import { MARKET_CONDITIONS, MAX_DAYS, getDifficultyConfig } from './constants';
+import { isOtaLocked, type ResolvedDayEffects, EMPTY_RESOLVED_EFFECTS } from './economy';
+import { fallbackHintFromEffects, getGeneralEventEn } from './eventsI18n';
 import { nextFloat } from './rng';
 import type {
   ActiveBuff,
+  ActiveModifier,
   DailyDecision,
+  DeferredBill,
   EventChoice,
   EventEffectSpec,
   EventResolution,
   GameEvent,
   GameState,
   MarketConditionId,
+  ReceivableItem,
 } from './types';
 
 function createMilestoneEvents(state: GameState): GameEvent | null {
   const schedule = state.schedule[state.day - 1];
   if (!schedule?.milestoneId) return null;
 
-  if (schedule.milestoneId === 'day10_inspection') {
-    const passed = (state.ownedUpgrades.length >= 1 || (state.renovationLevel ?? 0) >= 1 || (state.restaurantLevel ?? 0) >= 1) && state.rating >= 3.2;
-    if (passed) {
-      return {
-        id: 'milestone_day10_pass',
-        title: '【第10日 · 消防与布草合规检查过关】',
-        category: 'milestone',
-        milestoneId: 'day10_inspection',
-        story:
-          '消防与文旅联合检查组突击抽检客房烟感、布草间及疏散通道。幸亏你提前改造了设施且保持了体面口碑，检查组频频点头！',
-        choices: [
-          {
-            id: 'badge',
-            label: 'A. 申领“街道精品示范店”认证牌',
-            tag: '口碑长虹',
-            previewSummary: '口碑 +0.15★ · 回头客 +1.5 人',
-            outcomeText: '金字招牌挂进大堂，周边写字楼行政秘书主动联系办企业卡。',
-            effects: {
-              ratingDelta: 0.15,
-              memberPoolDelta: 1.5,
-            },
-          },
-          {
-            id: 'subsidy',
-            label: 'B. 对接街道商务接待推荐名录',
-            tag: '现金补贴',
-            previewSummary: '现金 +¥800 · 口碑 +0.05★',
-            outcomeText: '街道办当场拨付一笔小微文旅品质激励金，雪中送炭！',
-            effects: {
-              cashDelta: 800,
-              ratingDelta: 0.05,
-            },
-          },
-        ],
-      };
-    }
+  const billAmount = Math.round(
+    (state.baseBillDayAmount ?? 6000) * (state.billInflationMultiplier ?? 1),
+  );
+  const partialAmount = Math.round(billAmount * 0.65);
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
+  const cycleDay = schedule.cycleDay ?? (((state.day - 1) % 30) + 1);
 
-    return {
-      id: 'milestone_day10_fail',
-      title: '【第10日 · 消防与卫生合规大检查告急】',
-      category: 'milestone',
-      milestoneId: 'day10_inspection',
-      story:
-        '联合检查组发现门店未做任何硬件升级且口碑偏低，布草间堆放杂物并开出限期整改通知书！',
-      choices: [
-        {
-          id: 'pay_fine',
-          label: 'A. 认罚并连夜外包达标整改',
-          tag: '破财消灾',
-          previewSummary: `现金 -¥${DAY10_INSPECTION_FINE.toLocaleString()} · 守住口碑`,
-          outcomeText: '交完罚款并连夜清理消防通道，好在未影响住客正常休息。',
-          effects: {
-            cashDelta: -DAY10_INSPECTION_FINE,
-          },
-        },
-        {
-          id: 'delay',
-          label: 'B. 拖延复检只做表面整修',
-          tag: '伤及口碑',
-          previewSummary: '现金 -¥1,500 · 口碑 -0.25★',
-          outcomeText: '虽然少掏了一半钱，但施工异味与乱象被住客拍上点评区。',
-          effects: {
-            cashDelta: -1500,
-            ratingDelta: -0.25,
-          },
-        },
-        {
-          id: 'ad_rescue',
-          label: 'C. 紧急聘请资深工程顾问无损过检',
-          tag: '激励视频',
-          previewSummary: '看广告免罚 · 现金 ¥0 · 口碑 +0.05★',
-          requiresAd: true,
-          adPlacement: 'event_rescue',
-          outcomeText: '顾问团队两小时内重置动线与备品台账，复核顺利签字过关！',
-          effects: {
-            ratingDelta: 0.05,
-          },
-        },
-      ],
-    };
-  }
+  if (schedule.milestoneId === 'bill_day_10' || schedule.milestoneId === 'bill_day_20') {
+    const isFirst = schedule.milestoneId === 'bill_day_10';
+    const titleZh = isFirst
+      ? `【第 ${state.day} 日 · 周期第 10 天物业刚性账单日】`
+      : `【第 ${state.day} 日 · 周期第 20 天设备分期与税费账单】`;
+    const titleEn = isFirst
+      ? `[Day ${state.day} · Cycle D10 Mandatory Property Bill]`
+      : `[Day ${state.day} · Cycle D20 Equipment & Tax Bill]`;
+    const storyZh = isFirst
+      ? `物业与商业合规账单按期上门：本季度周期第 ${cycleDay} 天需结清刚性固定账款（账面现存资金将决定你能否挺过大关）。`
+      : `本周期第二笔刚性大额账单（空调分期、物业公摊与税费）准时到期，供应商财务已在前台等候结清。`;
+    const storyEn = isFirst
+      ? `Property management is at the desk for the Cycle Day ${cycleDay} mandatory bill settlement.`
+      : `The second quarterly rigid bill (HVAC lease, utilities & tax) is due today at the desk.`;
 
-  if (schedule.milestoneId === 'day15_rent') {
-    return {
-      id: 'milestone_day15_rent',
-      title: '【第15日 · 半月物业租金与分期结算】',
-      category: 'milestone',
-      milestoneId: 'day15_rent',
-      story:
-        '半月大限已至！物业经理准点站在前台收银台前核对账单：本月上半月房租及空调设备分期合计 ¥8,000，今日夜审必须入账。',
-      choices: [
-        {
-          id: 'pay_full',
-          label: 'A. 账期不欠，全额结清 ¥8,000',
-          tag: '履约减负',
-          previewSummary: `现金 -¥${DAY15_RENT_AMOUNT.toLocaleString()} · 明日起3天房租与工资 -¥350/天`,
-          outcomeText: '房东见你爽快履约，主动免去了下半月公共区域公摊加收费用。',
-          effects: {
-            cashDelta: -DAY15_RENT_AMOUNT,
-            nextDayBuff: {
-              id: 'landlord_goodwill',
-              label: '房东减免公摊',
-              description: '按时结清半月房租赢得信任，房租与工资降低',
-              remainingDays: 3,
-              fcDelta: -350,
-            },
-          },
+    const choices: EventChoice[] = [
+      {
+        id: 'pay_bill_full',
+        label: 'A. 账期不欠，全额结清本周期刚性账单',
+        labelI18n: {
+          zh: 'A. 账期不欠，全额结清本周期刚性账单',
+          en: 'A. Pay the full mandatory bill on time',
         },
-        {
-          id: 'pay_partial',
-          label: 'B. 现金紧绷，恳求先付 ¥5,200 展期',
-          tag: '物业刁难',
-          previewSummary: '现金 -¥5,200 · 未来3天单房成本 +¥8 · 口碑 -0.15★',
-          outcomeText: '物业勉强同意分期，但立刻掐了货梯使用权，保洁与送货成本飙升。',
-          effects: {
-            cashDelta: -5200,
-            ratingDelta: -0.15,
-            nextDayBuff: {
-              id: 'elevator_blocked',
-              label: '物业停用货梯',
-              description: '展期付租引发物业消极配合，人工搬运推高单房成本',
+        tag: '履约减负',
+        tagI18n: { zh: '履约减负', en: 'On Time' },
+        previewSummary: '全额结清账单',
+        riskHint: {
+          zh: '【付出全额刚性账款 · 赢得物业信赖与小幅口碑提升】',
+          en: '[Full bill payment · Earns landlord trust & slight reputation boost]',
+        },
+        outcomeText: '你爽快签字全额放款，物业主动减免了后续公共走廊日常维护杂费！',
+        outcomeTextI18n: {
+          zh: '你爽快签字全额放款，物业主动减免了后续公共走廊日常维护杂费！',
+          en: 'Paying in full built strong goodwill and kept building operations spotless!',
+        },
+        effects: {
+          cashDelta: -billAmount,
+          ratingDelta: 0.05,
+        },
+      },
+      {
+        id: 'pay_bill_partial',
+        label: 'B. 现金流吃紧，协商先行折价支付并分期挂尾',
+        labelI18n: {
+          zh: 'B. 现金流吃紧，协商先行折价支付并分期挂尾',
+          en: 'B. Negotiate a partial payment & absorb utility friction',
+        },
+        tag: '物业施压',
+        tagI18n: { zh: '物业施压', en: 'Squeeze Cash' },
+        previewSummary: '部分支付保现金',
+        riskHint: {
+          zh: '【今日少付一截现金 · 导致单房服务成本上升及口碑折损】',
+          en: '[Lower upfront cash drain · Raises variable cost per room & hurts rating]',
+        },
+        outcomeText: '物业勉强收下部分款项，但立刻限制货梯时段，保洁搬运耗时与耗材开销应声上涨。',
+        outcomeTextI18n: {
+          zh: '物业勉强收下部分款项，但立刻限制货梯时段，保洁搬运耗时与耗材开销应声上涨。',
+          en: 'Management accepted partial payment but cut service-elevator access, raising turnover costs.',
+        },
+        effects: {
+          cashDelta: -partialAmount,
+          ratingDelta: -0.15,
+          newModifiers: [
+            {
+              id: 'bill_friction',
+              label: { zh: '物业消极配合', en: 'Landlord Friction' },
+              description: {
+                zh: '延缓结清触发货梯管控，未来 3 天单房变动成本增加',
+                en: 'Restricted service elevator raises per-room cost for 3 days',
+              },
               remainingDays: 3,
               vcDelta: 8,
             },
+          ],
+        },
+      },
+    ];
+
+    if (persona.canDeferBillDays > 0) {
+      choices.push({
+        id: 'defer_bill_3d',
+        label: 'C. 申请延期 3 天免息支付（前四大审计师专属）',
+        labelI18n: {
+          zh: 'C. 申请延期 3 天免息支付（审计师特权）',
+          en: 'C. Request 3-Day Interest-Free Deferral (Auditor Perk)',
+        },
+        tag: '审计特权',
+        tagI18n: { zh: '审计特权', en: 'Auditor Perk' },
+        previewSummary: '免息延期3天',
+        riskHint: {
+          zh: '【审计师特权：今日零现金扣款，3 天后自动免息足额扣除，无任何口碑惩罚】',
+          en: '[Auditor Perk: Zero cash today; auto-deducted interest-free in 3 days with zero penalty]',
+        },
+        outcomeText: '你拿出一份无可挑剔的现金流预算表说服物业签下 3 天免息缓付协议，稳稳赢出宝贵缓冲期！',
+        outcomeTextI18n: {
+          zh: '你拿出一份无可挑剔的现金流预算表说服物业签下 3 天免息缓付协议，稳稳赢出宝贵缓冲期！',
+          en: 'Your immaculate cash-flow memo secured a 3-day interest-free deferral with zero friction!',
+        },
+        effects: {
+          deferBill: {
+            amount: billAmount,
+            dueInDays: persona.canDeferBillDays,
+            label: {
+              zh: `第 ${state.day} 日账单免息延期`,
+              en: `Day ${state.day} Deferred Property Bill`,
+            },
           },
         },
-      ],
+      });
+    }
+
+    return {
+      id: `milestone_${schedule.milestoneId}_d${state.day}`,
+      title: titleZh,
+      titleI18n: { zh: titleZh, en: titleEn },
+      category: 'milestone',
+      milestoneId: schedule.milestoneId,
+      story: storyZh,
+      storyI18n: { zh: storyZh, en: storyEn },
+      choices,
     };
   }
 
-  if (schedule.milestoneId === 'day25_festival') {
+  if (schedule.milestoneId === 'quarter_festival') {
     return {
-      id: 'milestone_day25_festival',
-      title: '【第25日 · 城市音乐节超级黄金周开幕】',
+      id: `milestone_quarter_festival_d${state.day}`,
+      title: `【第 ${state.day} 日 · 城市超级峰会与盛典窗口开启】`,
+      titleI18n: {
+        zh: `【第 ${state.day} 日 · 城市超级峰会与盛典窗口开启】`,
+        en: `[Day ${state.day} · Peak City Festival Window Opens]`,
+      },
       category: 'milestone',
-      milestoneId: 'day25_festival',
-      story:
-        '连续四天的“城市音乐节”今夜揭幕！未来三天将有会展与顶流演唱会轮番轰炸，你的回头客和房间配额终于迎来检验成果的时刻。',
+      milestoneId: 'quarter_festival',
+      story: '未来三天周边将迎来年度最大客流高峰，高价散客与忠实老会员蓄势待发！',
+      storyI18n: {
+        zh: '未来三天周边将迎来年度最大客流高峰，高价散客与忠实老会员蓄势待发！',
+        en: 'Three consecutive peak festival days begin—high-paying travelers and loyal members are ready to book!',
+      },
       choices: [
         {
           id: 'concierge_pack',
-          label: 'A. 开通乐迷接驳专车与延迟退房包',
+          label: 'A. 开通盛典接驳专车与延迟退房礼包',
+          labelI18n: {
+            zh: 'A. 开通盛典接驳专车与延迟退房礼包',
+            en: 'A. Launch Festival Shuttle & Late-Checkout Package',
+          },
           tag: '放大溢价',
-          previewSummary: '现金 -¥1,200 · 未来3天全店订房需求 +20% · 参考价临时 +¥35',
-          outcomeText: '“演出散场专车接回酒店”在乐迷群刷屏，高品质高价房瞬间抢手！',
+          tagI18n: { zh: '放大溢价', en: 'Peak Amplify' },
+          previewSummary: '花钱拉高旺季溢价',
+          riskHint: {
+            zh: '【预付推广成本 · 显著推高未来数日全店客流与参考房价天花板】',
+            en: '[Upfront service fee · Multi-day surge in demand & fair room rates]',
+          },
+          outcomeText: '接驳车口碑在游客群里刷屏，旺季黄金房源越定越紧俏！',
+          outcomeTextI18n: {
+            zh: '接驳车口碑在游客群里刷屏，旺季黄金房源越定越紧俏！',
+            en: 'Festival shuttle service went viral in fan chats—premium rooms sold fast!',
+          },
           effects: {
             cashDelta: -1200,
-            grantBuff: {
-              id: 'festival_shuttle',
-              label: '音乐节乐迷专线',
-              description: '接驳车服务加持，黄金周需求与参考房价双双提升',
-              remainingDays: 3,
-              demandMultMod: 0.2,
-              fairPriceMod: 35,
-            },
+            newModifiers: [
+              {
+                id: 'festival_shuttle_mod',
+                label: { zh: '盛典专线加持', en: 'Festival Shuttle Boost' },
+                description: {
+                  zh: '接驳专线拉升未来 3 天全店需求与公允房价',
+                  en: 'Shuttle boosts demand & fair price for 3 days',
+                },
+                remainingDays: 3,
+                demandMultiplier: 1.2,
+                fairPriceMod: 35,
+              },
+            ],
           },
         },
         {
           id: 'steady_hold',
-          label: 'B. 保留现金，靠口碑与控房稳吃红利',
+          label: 'B. 保留现金，靠口碑与配额控房稳吃高毛利',
+          labelI18n: {
+            zh: 'B. 保留现金，靠口碑与配额控房稳吃高毛利',
+            en: 'B. Save cash & prioritize high-margin direct rooms',
+          },
           tag: '稳健经营',
-          previewSummary: '现金 ¥0 · 明日回头客需求 +20%',
-          outcomeText: '不额外烧钱，把黄金周的宝贵房源稳稳留给高毛利直订客。',
+          tagI18n: { zh: '稳健收益', en: 'Hold Cash' },
+          previewSummary: '稳守现金与老客',
+          riskHint: {
+            zh: '【零资金支出 · 吸引部分新会员回流】',
+            en: '[Zero upfront cost · Brings modest direct member boost]',
+          },
+          outcomeText: '不花多余营销费，把黄金周宝贵空房精准留给免佣直订客人！',
+          outcomeTextI18n: {
+            zh: '不花多余营销费，把黄金周宝贵空房精准留给免佣直订客人！',
+            en: 'Saved cash cleanly and funneled peak traffic into zero-commission direct stays.',
+          },
           effects: {
-            nextDayBuff: {
-              id: 'festival_member_loyalty',
-              label: '熟客黄金周回流',
-              description: '老客户优先回流抢订黄金周房间',
-              remainingDays: 2,
-              memberDemandMultMod: 0.2,
-            },
+            memberPoolDelta: 6,
           },
         },
       ],
@@ -206,6 +243,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     story:
       '订房平台系统同步延迟，今晚满房状态下竟又多卖了 3 间房！拖着行李箱的客人已经在大堂前台拍桌子要说法。',
     isEligible: (s) => {
+      if (isOtaLocked(s)) return false;
       const cond = s.schedule[s.day - 1]?.conditionId;
       return cond === 'weekend' || cond === 'expo' || cond === 'concert' || s.day >= 4;
     },
@@ -309,6 +347,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     category: 'crisis',
     story:
       '退房客人发来一张高糊局部照片，称床单上有根头发，暗示“全额退款就不在平台挂一星长评”。',
+    isEligible: (s) => !isOtaLocked(s),
     choices: [
       {
         id: 'full_refund',
@@ -479,6 +518,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     title: '【订房平台经理推销“金牌流量包”】',
     category: 'competitor',
     story: '某程区域经理上门拜访，笑眯眯表示只要把佣金从 18% 调到 20%，就把你插进首页热搜前三名。',
+    isEligible: (s) => !isOtaLocked(s),
     choices: [
       {
         id: 'buy_traffic',
@@ -520,9 +560,10 @@ export const DAILY_EVENTS: GameEvent[] = [
   // 8
   {
     id: 'ota_99_bug',
-    title: '【新前台手抖把房挂成了 ¥99】',
+    title: '【新前台手抖把房挂成了骨折特价】',
     category: 'crisis',
     story: '夜班实习生误操作漏打一个零，半小时内被羊毛党抢走了 8 间“¥99 精选大床房”，正在打电话要求锁房！',
+    isEligible: (s) => !isOtaLocked(s),
     choices: [
       {
         id: 'honor_bug',
@@ -534,7 +575,7 @@ export const DAILY_EVENTS: GameEvent[] = [
       },
       {
         id: 'cancel_bug',
-        label: 'B. 强制退单并每人赔 ¥60 补偿金',
+        label: 'B. 强制退单并按规赔付补偿金',
         tag: '止损折中',
         previewSummary: '现金 -¥480 · 口碑 -0.25★',
         outcomeText: '保住了房源没亏到底，但部分羊毛党在社区刷屏骂“玩不起”。',
@@ -670,7 +711,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     choices: [
       {
         id: 'switch_vendor',
-        label: 'A. 预付 ¥1,600 锁定备用大厂季度协议',
+        label: 'A. 预付定金锁定备用大厂季度协议',
         tag: '买断降本',
         previewSummary: '现金 -¥1,600 · 未来5天单房耗材成本 -¥4/间',
         outcomeText: '趁机换掉不靠谱的供应商，新洗涤厂不仅更便宜，床单折痕还更平整！',
@@ -834,7 +875,7 @@ export const DAILY_EVENTS: GameEvent[] = [
   // 18
   {
     id: 'guest_lost_watch',
-    title: '【退房商务客惊呼遗失十万名表】',
+    title: '【退房商务客惊呼遗失贵重名表】',
     category: 'crisis',
     story: '刚刚赶去高铁站的 VIP 客人来电焦急称，一块价值十万的机械表不见了，怀疑落在浴室或被服务员顺走！',
     choices: [
@@ -1076,6 +1117,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     category: 'competitor',
     story:
       '某灰色渠道发来报价单：“老板，800 块钱安排 20 条带精修图的 5 星真实入住长评，直接把你评分推上商圈前三！”',
+    isEligible: (s) => !isOtaLocked(s),
     choices: [
       {
         id: 'refuse_clean',
@@ -1087,7 +1129,7 @@ export const DAILY_EVENTS: GameEvent[] = [
       },
       {
         id: 'buy_fake_reviews',
-        label: 'B. 铤而走险花 ¥800 买刷单冲榜',
+        label: 'B. 铤而走险花钱买刷单冲榜',
         tag: '高危走钢丝',
         previewSummary: '现金 -¥800 · 55% 评分虚涨 +0.25★ / 45% 遭平台风控严惩',
         outcomeText: '20 条美图评价一夜刷屏，但后台警报灯也随时可能亮起……',
@@ -1594,6 +1636,58 @@ export const DAILY_EVENTS: GameEvent[] = [
       },
     ],
   },
+
+  // 全网比价巡检（触发 OTA 限流 / 可被 BD 免死金牌抵消）
+  {
+    id: 'rate_parity_audit',
+    title: '【平台全网比价系统巡检】',
+    category: 'competitor',
+    story:
+      '订房平台价格爬虫扫到你官网会员价低于平台挂牌价，系统弹窗警告：若不补齐权益或调平价差，将立刻对你实施流量降权限流！',
+    isEligible: (s) => !isOtaLocked(s) && s.day >= 5,
+    choices: [
+      {
+        id: 'sync_parity_pack',
+        label: 'A. 为会员直订增配免费咖啡权益以符合比价规则',
+        tag: '稳妥合规',
+        previewSummary: '支出现金换取平台流量安全与老客好感',
+        riskHint: {
+          zh: '【小额权益支出 · 避免平台限流并维系会员池】',
+          en: '[Small amenity expense · Avoids OTA throttling & supports members]',
+        },
+        outcomeText: '房费挂牌价回归一致，老会员还多得了一份精致手冲体验！',
+        effects: {
+          cashDelta: -600,
+          memberPoolDelta: 2,
+          otaRelationDelta: 5,
+        },
+      },
+      {
+        id: 'refuse_parity',
+        label: 'B. 硬刚全网最低价声明，拒绝妥协',
+        tag: '对抗限流',
+        previewSummary: '零成本保留直订低价差 · 可能触发平台数日限流',
+        riskHint: {
+          zh: '【零资金支出 · 极易招致平台数日限流（持免死金牌可自动抵消）】',
+          en: '[Zero cash cost · Triggers multi-day OTA throttle unless immune]',
+        },
+        outcomeText: '你坚持把最优惠价格留给自有会员，平台流量盾警报随即亮起！',
+        effects: {
+          otaRelationDelta: -10,
+          newModifiers: [
+            {
+              id: 'rate_parity_throttle',
+              label: { zh: '全网比价限流惩罚', en: 'Rate-Parity OTA Throttle' },
+              description: { zh: '比价违约导致平台搜索权重受限', en: 'OTA ranking penalized by rate parity bot' },
+              remainingDays: 2,
+              otaTrafficMult: 0.55,
+            },
+          ],
+        },
+      },
+    ],
+  },
+
 ];
 
 const NOISE_EVENT_IDS = new Set([
@@ -1601,6 +1695,159 @@ const NOISE_EVENT_IDS = new Set([
   'street_construction',
   'night_bar_noise',
 ]);
+
+function scenarioEventToGameEvent(se: ScenarioEvent): GameEvent {
+  return {
+    id: se.id,
+    title: se.title.zh,
+    titleI18n: se.title,
+    category: 'opportunity',
+    story: se.description.zh,
+    storyI18n: se.description,
+    isScenarioExclusive: true,
+    choices: se.choices.map((c) => {
+      const mods: ActiveModifier[] = [];
+      if (c.effect.tempClosedRooms) {
+        mods.push({
+          id: `${c.id}_closed`,
+          label: { zh: '临时封房检修', en: 'Temp Closed Rooms' },
+          description: {
+            zh: `临时少售 ${c.effect.tempClosedRooms.rooms} 间客房`,
+            en: `${c.effect.tempClosedRooms.rooms} rooms closed temporarily`,
+          },
+          remainingDays: c.effect.tempClosedRooms.durationDays,
+          tempClosedRooms: c.effect.tempClosedRooms.rooms,
+        });
+      }
+      if (c.effect.tempFcDelta) {
+        mods.push({
+          id: `${c.id}_fc`,
+          label:
+            c.effect.tempFcDelta.amount < 0
+              ? { zh: '临时日开销节省', en: 'Temp Fixed Cost Savings' }
+              : { zh: '临时日固定开销飙升', en: 'Temp Fixed Cost Surge' },
+          description: {
+            zh: `日固定成本调整 ${c.effect.tempFcDelta.amount}`,
+            en: `Daily fixed cost shifted by ${c.effect.tempFcDelta.amount}`,
+          },
+          remainingDays: c.effect.tempFcDelta.durationDays,
+          tempFcDelta: c.effect.tempFcDelta.amount,
+        });
+      }
+      if (c.effect.demandMultiplier) {
+        mods.push({
+          id: `${c.id}_demand`,
+          label:
+            c.effect.demandMultiplier.value >= 1
+              ? { zh: '剧本客流爆发', en: 'Scenario Demand Boost' }
+              : { zh: '剧本客流波动', en: 'Scenario Demand Dip' },
+          description: {
+            zh: '剧本事件影响近期整体客流需求',
+            en: 'Scenario event shifts overall demand multiplier',
+          },
+          remainingDays: c.effect.demandMultiplier.durationDays,
+          demandMultiplier: c.effect.demandMultiplier.value,
+        });
+      }
+
+      return {
+        id: c.id,
+        label: c.label.zh,
+        labelI18n: c.label,
+        tag: '剧本抉择',
+        tagI18n: { zh: '剧本专属', en: 'Scenario' },
+        previewSummary: c.riskHint.zh,
+        riskHint: c.riskHint,
+        outcomeText: c.outcomeText.zh,
+        outcomeTextI18n: c.outcomeText,
+        effects: {
+          cashDelta: c.effect.cash,
+          ratingDelta: c.effect.reputation,
+          otaScoreDelta: c.effect.otaScore,
+          otaRelationDelta: c.effect.otaRelation,
+          fairPricePermanentDelta: c.effect.pFairDelta,
+          facilityConditionDelta: c.effect.facilityCondition,
+          memberPoolDelta: c.effect.memberPoolDelta,
+          newModifiers: mods.length > 0 ? mods : undefined,
+          accountsReceivable: c.effect.accountsReceivable
+            ? {
+                ...c.effect.accountsReceivable,
+                label: se.title,
+              }
+            : undefined,
+        },
+      };
+    }),
+  };
+}
+
+function enrichGeneralEvent(ev: GameEvent): GameEvent {
+  const tr = getGeneralEventEn(ev.id);
+  return {
+    ...ev,
+    titleI18n: ev.titleI18n ?? { zh: ev.title, en: tr?.title ?? ev.title },
+    storyI18n: ev.storyI18n ?? { zh: ev.story, en: tr?.story ?? ev.story },
+    choices: ev.choices.map((c) => {
+      const cTr = tr?.choices[c.id];
+      const riskHint: LocalizedText =
+        c.riskHint ??
+        (cTr
+          ? {
+              zh: fallbackHintFromEffects({
+                cash: (c.effects.cashDelta ?? 0) + (c.effects.cashDeltaAdrMultiplier ?? 0),
+                rep: c.effects.ratingDelta,
+                rooms: c.effects.unavailableRoomsToday,
+                fc: c.effects.extraFcToday,
+                vc: c.effects.extraVcToday,
+                demand: c.effects.demandMultToday,
+                members: c.effects.memberPoolDelta,
+                ad: c.requiresAd,
+              }).zh,
+              en: cTr.riskHint,
+            }
+          : fallbackHintFromEffects({
+              cash: (c.effects.cashDelta ?? 0) + (c.effects.cashDeltaAdrMultiplier ?? 0),
+              rep: c.effects.ratingDelta,
+              rooms: c.effects.unavailableRoomsToday,
+              fc: c.effects.extraFcToday,
+              vc: c.effects.extraVcToday,
+              demand: c.effects.demandMultToday,
+              members: c.effects.memberPoolDelta,
+              ad: c.requiresAd,
+            }));
+
+      return {
+        ...c,
+        labelI18n: c.labelI18n ?? { zh: c.label, en: cTr?.label ?? c.label },
+        tagI18n: c.tagI18n ?? {
+          zh: c.requiresAd ? '激励视频' : c.tag,
+          en: c.requiresAd ? 'Watch Ad' : 'Action',
+        },
+        riskHint,
+        outcomeTextI18n: c.outcomeTextI18n ?? {
+          zh: c.outcomeText,
+          en: cTr?.outcomeText ?? c.outcomeText,
+        },
+        effects: c.effects.probabilityBranch
+          ? {
+              ...c.effects,
+              probabilityBranch: {
+                ...c.effects.probabilityBranch,
+                safeTextI18n: c.effects.probabilityBranch.safeTextI18n ?? {
+                  zh: c.effects.probabilityBranch.safeText,
+                  en: cTr?.safeText ?? c.effects.probabilityBranch.safeText,
+                },
+                triggeredTextI18n: c.effects.probabilityBranch.triggeredTextI18n ?? {
+                  zh: c.effects.probabilityBranch.triggeredText,
+                  en: cTr?.triggeredText ?? c.effects.probabilityBranch.triggeredText,
+                },
+              },
+            }
+          : c.effects,
+      };
+    }),
+  };
+}
 
 export function pickDailyEvent(state: GameState): {
   event: GameEvent;
@@ -1611,18 +1858,30 @@ export function pickDailyEvent(state: GameState): {
     return { event: milestoneEvent, rngState: state.rngState };
   }
 
-  const unusedEligible = DAILY_EVENTS.filter(
-    (ev) => !state.usedEventIds.includes(ev.id) && (!ev.isEligible || ev.isEligible(state)),
+  const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
+  const scenarioEvents = scenario.exclusiveEvents
+    .filter((se) => !se.minDay || state.day >= se.minDay)
+    .map(scenarioEventToGameEvent);
+
+  const generalEvents = DAILY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state)).map(
+    enrichGeneralEvent,
   );
 
-  const pool =
-    unusedEligible.length > 0
-      ? unusedEligible
-      : DAILY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
+  const allEligible = [...scenarioEvents, ...generalEvents];
+  const unusedEligible = allEligible.filter((ev) => !state.usedEventIds.includes(ev.id));
+  const pool = unusedEligible.length > 0 ? unusedEligible : allEligible;
 
   const diff = getDifficultyConfig(state.difficulty);
-  const weightOf = (ev: GameEvent) =>
-    ev.category === 'crisis' ? diff.badEventWeight : ev.category === 'opportunity' ? diff.goodEventWeight : 1;
+  const weightOf = (ev: GameEvent) => {
+    const base =
+      ev.category === 'crisis'
+        ? diff.badEventWeight
+        : ev.category === 'opportunity'
+          ? diff.goodEventWeight
+          : 1;
+    return ev.isScenarioExclusive ? base * 1.8 : base;
+  };
+
   const total = pool.reduce((sum, ev) => sum + weightOf(ev), 0);
   const roll = nextFloat(state.rngState);
   let acc = roll.value * total;
@@ -1647,6 +1906,9 @@ function applySingleEffectSpec(
   dayEffects: ResolvedDayEffects;
   grantBuff?: ActiveBuff;
   nextDayBuff?: ActiveBuff;
+  newModifiers: ActiveModifier[];
+  accountsReceivable?: Omit<ReceivableItem, 'id'>;
+  deferBill?: Omit<DeferredBill, 'id'>;
   setNextDayCondition?: MarketConditionId;
 } {
   const dayEffects: ResolvedDayEffects = { ...EMPTY_RESOLVED_EFFECTS };
@@ -1659,10 +1921,13 @@ function applySingleEffectSpec(
 
   let ratingDelta = spec.ratingDelta ?? 0;
   if (isNoiseEvent && hasSoundproofing && ratingDelta < 0) {
-    ratingDelta = 0.05; // soundproofing turns noise risk into proud quietness!
+    ratingDelta = 0.05;
   }
   dayEffects.ratingDelta = ratingDelta;
 
+  dayEffects.otaScoreDelta = spec.otaScoreDelta ?? 0;
+  dayEffects.otaRelationDelta = spec.otaRelationDelta ?? 0;
+  dayEffects.facilityConditionDelta = spec.facilityConditionDelta ?? 0;
   dayEffects.fairPricePermanentDelta = spec.fairPricePermanentDelta ?? 0;
   dayEffects.memberPoolDelta = spec.memberPoolDelta ?? 0;
   dayEffects.unavailableRoomsToday = spec.unavailableRoomsToday ?? 0;
@@ -1677,6 +1942,21 @@ function applySingleEffectSpec(
     dayEffects,
     grantBuff: spec.grantBuff ? { ...spec.grantBuff } : undefined,
     nextDayBuff: spec.nextDayBuff ? { ...spec.nextDayBuff } : undefined,
+    newModifiers: (spec.newModifiers ?? []).map((m) => ({ ...m })),
+    accountsReceivable: spec.accountsReceivable
+      ? {
+          label: spec.accountsReceivable.label ?? { zh: '企业挂账回款', en: 'Corporate Receivable' },
+          amount: spec.accountsReceivable.amount,
+          dueDay: _state.day + spec.accountsReceivable.dueInDays,
+        }
+      : undefined,
+    deferBill: spec.deferBill
+      ? {
+          label: spec.deferBill.label ?? { zh: '延期刚性账单', en: 'Deferred Mandatory Bill' },
+          amount: spec.deferBill.amount,
+          dueDay: _state.day + spec.deferBill.dueInDays,
+        }
+      : undefined,
     setNextDayCondition: spec.setNextDayCondition,
   };
 }
@@ -1692,24 +1972,36 @@ export function resolveEventChoice(
   dayEffects: ResolvedDayEffects;
   grantBuff?: ActiveBuff;
   nextDayBuff?: ActiveBuff;
+  newModifiers: ActiveModifier[];
+  newReceivable?: ReceivableItem;
+  newDeferredBill?: DeferredBill;
+  consumedOtaImmunity: boolean;
   setNextDayCondition?: MarketConditionId;
   rngState: number;
 } {
   let rngState = state.rngState;
   const hasSoundproofing = state.ownedUpgrades.includes('soundproofing');
   const isNoiseEvent = NOISE_EVENT_IDS.has(event.id);
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
 
   let effectiveSpec: Omit<EventEffectSpec, 'probabilityBranch'> = { ...choice.effects };
   let outcomeText = choice.outcomeText;
+  let outcomeTextEn = choice.outcomeTextI18n?.en ?? choice.outcomeText;
   let probabilityTriggered: boolean | undefined;
 
   if (choice.effects.probabilityBranch) {
     const roll = nextFloat(rngState);
     rngState = roll.rngState;
     const branch = choice.effects.probabilityBranch;
-    if (roll.value < branch.chance) {
+    const bonus = persona.positiveEventChanceBonus;
+    const effectiveChance = branch.isPositiveBranch
+      ? Math.min(0.95, branch.chance + bonus)
+      : Math.max(0.05, branch.chance - bonus);
+
+    if (roll.value < effectiveChance) {
       probabilityTriggered = true;
       outcomeText = `${choice.outcomeText} ${branch.triggeredText}`;
+      outcomeTextEn = `${outcomeTextEn} ${branch.triggeredTextI18n?.en ?? branch.triggeredText}`;
       effectiveSpec = {
         ...effectiveSpec,
         ...branch.triggeredEffects,
@@ -1717,9 +2009,11 @@ export function resolveEventChoice(
     } else {
       probabilityTriggered = false;
       outcomeText = `${choice.outcomeText} ${branch.safeText}`;
+      outcomeTextEn = `${outcomeTextEn} ${branch.safeTextI18n?.en ?? branch.safeText}`;
     }
   } else if (isNoiseEvent && hasSoundproofing && (effectiveSpec.ratingDelta ?? 0) < 0) {
     outcomeText = `${outcomeText} 【双层隔音生效】店内客房安静如常，住客零投诉！`;
+    outcomeTextEn = `${outcomeTextEn} [Soundproofing Active] Rooms stayed whisper-quiet with zero complaints!`;
   }
 
   const applied = applySingleEffectSpec(
@@ -1730,56 +2024,192 @@ export function resolveEventChoice(
     hasSoundproofing,
   );
 
+  // Check OTA throttle immunity (Ex-OTA Senior BD Rate-Parity Shield)
+  const hasOtaThrottle =
+    applied.dayEffects.otaTrafficMultToday < 1 ||
+    (applied.grantBuff?.otaTrafficMult !== undefined && applied.grantBuff.otaTrafficMult < 1) ||
+    (applied.nextDayBuff?.otaTrafficMult !== undefined && applied.nextDayBuff.otaTrafficMult < 1) ||
+    applied.newModifiers.some((m) => m.otaTrafficMult !== undefined && m.otaTrafficMult < 1);
+
+  let consumedOtaImmunity = false;
+  if (hasOtaThrottle && (state.otaThrottleImmunityLeft ?? 0) > 0) {
+    consumedOtaImmunity = true;
+    applied.dayEffects.otaTrafficMultToday = 1;
+    if (applied.grantBuff?.otaTrafficMult !== undefined && applied.grantBuff.otaTrafficMult < 1) {
+      applied.grantBuff = undefined;
+    }
+    if (applied.nextDayBuff?.otaTrafficMult !== undefined && applied.nextDayBuff.otaTrafficMult < 1) {
+      applied.nextDayBuff = undefined;
+    }
+    applied.newModifiers = applied.newModifiers.filter(
+      (m) => m.otaTrafficMult === undefined || m.otaTrafficMult >= 1,
+    );
+    outcomeText = `${outcomeText} 🛡️ 【BD 免死金牌生效】你联系旧部关系自动抵消了本次平台限流！`;
+    outcomeTextEn = `${outcomeTextEn} 🛡️ [BD Immunity Triggered] Old platform contacts neutralized the OTA traffic throttle!`;
+  }
+
+  const modifierTags: LocalizedText[] = [];
   const summaryTags: string[] = [];
+
+  if (consumedOtaImmunity) {
+    modifierTags.push({ zh: '🛡️ 限流免死金牌生效', en: '🛡️ Throttle Immunity Used' });
+    summaryTags.push('🛡️ 限流免死金牌生效');
+  }
   if (applied.dayEffects.eventCashDelta !== 0) {
     const sign = applied.dayEffects.eventCashDelta > 0 ? '+' : '-';
-    summaryTags.push(`现金 ${sign}¥${Math.abs(applied.dayEffects.eventCashDelta).toLocaleString()}`);
+    const zh = `现金 ${sign}¥${Math.abs(applied.dayEffects.eventCashDelta).toLocaleString()}`;
+    const en = `Cash ${sign}¥${Math.abs(applied.dayEffects.eventCashDelta).toLocaleString()}`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.dayEffects.ratingDelta !== 0) {
     const sign = applied.dayEffects.ratingDelta > 0 ? '+' : '';
-    summaryTags.push(`口碑 ${sign}${applied.dayEffects.ratingDelta.toFixed(2)}★`);
+    const zh = `口碑 ${sign}${applied.dayEffects.ratingDelta.toFixed(2)}★`;
+    const en = `Rep ${sign}${applied.dayEffects.ratingDelta.toFixed(2)}★`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
+  }
+  if (applied.dayEffects.otaScoreDelta !== 0) {
+    const sign = applied.dayEffects.otaScoreDelta > 0 ? '+' : '';
+    const zh = `平台分 ${sign}${applied.dayEffects.otaScoreDelta.toFixed(2)}`;
+    const en = `OTA Score ${sign}${applied.dayEffects.otaScoreDelta.toFixed(2)}`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
+  }
+  if (applied.dayEffects.facilityConditionDelta !== 0) {
+    const sign = applied.dayEffects.facilityConditionDelta > 0 ? '+' : '';
+    const zh = `设施度 ${sign}${applied.dayEffects.facilityConditionDelta}`;
+    const en = `Facility ${sign}${applied.dayEffects.facilityConditionDelta}`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.dayEffects.fairPricePermanentDelta !== 0) {
-    summaryTags.push(`参考房价 +¥${applied.dayEffects.fairPricePermanentDelta}`);
+    const sign = applied.dayEffects.fairPricePermanentDelta > 0 ? '+' : '';
+    const zh = `公允房价 ${sign}¥${applied.dayEffects.fairPricePermanentDelta}`;
+    const en = `Fair Rate ${sign}¥${applied.dayEffects.fairPricePermanentDelta}`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.dayEffects.memberPoolDelta !== 0) {
-    summaryTags.push(`回头客 +${applied.dayEffects.memberPoolDelta} 人`);
+    const sign = applied.dayEffects.memberPoolDelta > 0 ? '+' : '';
+    const zh = `会员池 ${sign}${applied.dayEffects.memberPoolDelta} 人`;
+    const en = `Members ${sign}${applied.dayEffects.memberPoolDelta}`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.dayEffects.unavailableRoomsToday > 0) {
-    summaryTags.push(`今日停售 ${applied.dayEffects.unavailableRoomsToday} 间`);
+    const zh = `今日停售 ${applied.dayEffects.unavailableRoomsToday} 间`;
+    const en = `${applied.dayEffects.unavailableRoomsToday} Rooms Closed Today`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.dayEffects.freeRoomCountToday > 0) {
-    summaryTags.push(`免单赠房 ${applied.dayEffects.freeRoomCountToday} 间`);
+    const zh = `免单赠房 ${applied.dayEffects.freeRoomCountToday} 间`;
+    const en = `${applied.dayEffects.freeRoomCountToday} Comped Room`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
+  }
+  for (const mod of applied.newModifiers) {
+    const modDescEn =
+      mod.tempClosedRooms
+        ? `-${mod.tempClosedRooms} rooms (${mod.remainingDays}d)`
+        : mod.tempFcDelta
+          ? `FC ${mod.tempFcDelta >= 0 ? '+' : ''}¥${mod.tempFcDelta}/d (${mod.remainingDays}d)`
+          : `${mod.label.en} (${mod.remainingDays}d)`;
+    const modDescZh =
+      mod.tempClosedRooms
+        ? `封房 ${mod.tempClosedRooms} 间 · ${mod.remainingDays}天`
+        : mod.tempFcDelta
+          ? `日固定成本 ${mod.tempFcDelta >= 0 ? '+' : ''}¥${mod.tempFcDelta} · ${mod.remainingDays}天`
+          : `${mod.label.zh} · ${mod.remainingDays}天`;
+    modifierTags.push({ zh: modDescZh, en: modDescEn });
+    summaryTags.push(modDescZh);
+  }
+  if (applied.accountsReceivable) {
+    const zh = `挂账应收 +¥${applied.accountsReceivable.amount.toLocaleString()} (D${applied.accountsReceivable.dueDay}回款)`;
+    const en = `Receivable +¥${applied.accountsReceivable.amount.toLocaleString()} (Due D${applied.accountsReceivable.dueDay})`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
+  }
+  if (applied.deferBill) {
+    const zh = `账单免息延期至 D${applied.deferBill.dueDay}`;
+    const en = `Bill Deferred to D${applied.deferBill.dueDay} (0% interest)`;
+    modifierTags.push({ zh, en });
+    summaryTags.push(zh);
   }
   if (applied.setNextDayCondition) {
-    summaryTags.push(`明日变为「${MARKET_CONDITIONS[applied.setNextDayCondition].name}」`);
+    const cond = MARKET_CONDITIONS[applied.setNextDayCondition];
+    modifierTags.push({
+      zh: `明日变为「${cond.name}」`,
+      en: `Tomorrow: ${cond.nameI18n?.en ?? cond.name}`,
+    });
+    summaryTags.push(`明日：${cond.name}`);
   }
   if (applied.grantBuff) {
+    modifierTags.push({
+      zh: applied.grantBuff.label,
+      en: applied.grantBuff.labelI18n?.en ?? applied.grantBuff.label,
+    });
     summaryTags.push(applied.grantBuff.label);
   }
   if (applied.nextDayBuff) {
+    modifierTags.push({
+      zh: `明日：${applied.nextDayBuff.label}`,
+      en: `Tomorrow: ${applied.nextDayBuff.labelI18n?.en ?? applied.nextDayBuff.label}`,
+    });
     summaryTags.push(`明日：${applied.nextDayBuff.label}`);
   }
   if (summaryTags.length === 0) {
+    modifierTags.push({ zh: '安稳过关', en: 'Smooth Resolution' });
     summaryTags.push('安稳过关');
   }
+
+  const newReceivable: ReceivableItem | undefined = applied.accountsReceivable
+    ? {
+        id: `ar_d${state.day}_${event.id}`,
+        ...applied.accountsReceivable,
+      }
+    : undefined;
+
+  const newDeferredBill: DeferredBill | undefined = applied.deferBill
+    ? {
+        id: `def_d${state.day}_${event.id}`,
+        ...applied.deferBill,
+      }
+    : undefined;
 
   return {
     resolution: {
       eventId: event.id,
       eventTitle: event.title,
+      eventTitleI18n: event.titleI18n ?? { zh: event.title, en: event.title },
       choiceId: choice.id,
       choiceLabel: choice.label,
+      choiceLabelI18n: choice.labelI18n ?? { zh: choice.label, en: choice.label },
       usedAd,
       outcomeText,
+      outcomeTextI18n: { zh: outcomeText, en: outcomeTextEn },
       probabilityTriggered,
       cashDelta: applied.dayEffects.eventCashDelta,
       ratingDelta: applied.dayEffects.ratingDelta,
+      otaScoreDelta: applied.dayEffects.otaScoreDelta,
+      facilityConditionDelta: applied.dayEffects.facilityConditionDelta,
+      memberPoolDelta: applied.dayEffects.memberPoolDelta,
+      pFairDelta: applied.dayEffects.fairPricePermanentDelta,
+      immunityTriggered: consumedOtaImmunity || undefined,
+      deferredBillDueDay: newDeferredBill?.dueDay,
+      receivableDueDay: newReceivable?.dueDay,
+      receivableAmount: newReceivable?.amount,
+      modifierTags,
       summaryTags,
     },
     dayEffects: applied.dayEffects,
     grantBuff: applied.grantBuff,
     nextDayBuff: applied.nextDayBuff,
+    newModifiers: applied.newModifiers,
+    newReceivable,
+    newDeferredBill,
+    consumedOtaImmunity,
     setNextDayCondition: applied.setNextDayCondition,
     rngState,
   };

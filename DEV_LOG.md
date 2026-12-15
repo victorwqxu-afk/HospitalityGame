@@ -1,3 +1,11 @@
+## 架构扩充迭代：4 剧本 + 4 店长人设 + 无尽通胀模式 + 双 Store + 中英三步向导
+- **剧本引擎与数据 (`src/data/scenarios.ts`)**：接入 4 套完整中英双语剧本（`old_town`、`cbd_flagship`、`coastal_resort`、`viral_boutique`），每局动态注入房量、初始资金、公允房价、变/固定成本、刚性账单、平台佣金、口碑灵敏度 `reputationSensitivity`、价格弹性 `priceElasticity`、设施折旧倍率 `facilityDecayMultiplier` 与天气/需求曲线 `demandCurve`，并入剧本专属事件池（遵守 `minDay`）；升级 `activeModifiers` 队列即时扣减临时封房 `tempClosedRooms` 与临时固定成本偏移 `tempFcDelta`。
+- **店长人设构筑 (`src/data/personas.ts`)**：新增 4 套双语店长人设（`auditor` 降固定成本 10% + 账单日 3 天免息延期 - 初始口碑 -0.2；`ota_bd` 降佣 5% + 1 次限流免死金牌 - 会员转化减半；`influencer` +50 会员 + 概率好事 +20% + 回复加成 +25% - 折旧 +30%；`tycoon` +¥30k 现金 - 前 30 天禁用 OTA 并兼容滑块锁与新手引导）。
+- **无尽通胀模式 (`src/engine/gameReducer.ts`, `src/ui/QuarterInflationModal.tsx`)**：Day 30 通关结算新增「继续掌舵」无缝进 Day 31，`Q2+` 起每季度基础固定成本 +18%、D10/D20 刚性账单 +15%、竞争自然需求惩罚每季 -0.04；HUD 新增季度通胀胶囊及主动退休入口。
+- **半透明事件弹窗 (`src/ui/EventPhase.tsx`)**：事件抉择严格隐藏具体数值仅展示 `riskHint`，选择后同窗切换为「事件结果反馈页」展示 `outcomeText` 及实际变动徽章。
+- **双 Store 与极简 3 步开局 UI (`src/store/`, `src/ui/StartWizard.tsx`, `src/i18n/`)**：拆分持久化 `useMetaStore`（解锁剧本、测试全解锁开关、最高段位、称号图鉴、无尽纪录）与 `useGameStore`；重构中英双语三步向导与 1280x720 桌面分栏零溢出界面。
+- **验证结果**：`npx tsc --noEmit` 0 错误；`vitest` 8/8 通过；`npm run sim` 4×4 全组合 Days 1–45 48/48 稳健通关零 NaN；`vite build` 成功；`1280x720` 桌面端无外层滚动溢出，Console Errors = 0。
+
 ## 追加迭代：难度分级 + 随机事件扩充
 - 新增三档难度（轻松/标准/地狱）：开局资金 ¥22k/¥18k/¥14k、客流 ×1.05/×1/×0.93、每日固定开销 -250/0/+350、坏事件权重 0.7/1/1.8。标题页可选，存档兼容（缺省为标准）。
 - 新增 10 个随机事件（谣言、停电、旅游团、后厨离职、婚庆包层、卫生突检、夜市、管家被挖、拾金不昧、热水器故障），事件抽取按难度加权。

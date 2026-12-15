@@ -1,0 +1,121 @@
+import type { LocalizedText } from '../data/scenarios';
+
+export type Language = 'zh' | 'en';
+
+export function pickText(text: LocalizedText, lang: Language): string {
+  return lang === 'en' ? text.en : text.zh;
+}
+
+export const UI_TEXT = {
+  appTitle: { zh: 'RevPAR Tycoon · 栖梧公馆', en: 'RevPAR Tycoon' },
+  appSubtitle: { zh: '精品酒店经营与无尽通胀求生', en: 'Boutique Hotel Sim & Endless Inflation Survival' },
+  langSwitch: { zh: 'EN', en: '中文' },
+
+  // Wizard Steps
+  step1Short: { zh: '1. 选剧本', en: '1. Scenario' },
+  step2Short: { zh: '2. 选店长', en: '2. Persona' },
+  step3Short: { zh: '3. 定难度', en: '3. Difficulty' },
+  step1Heading: { zh: '选择接手门店剧本', en: 'Choose Your Hotel Scenario' },
+  step2Heading: { zh: '选择开局店长人设', en: 'Choose Your Manager Persona' },
+  step3Heading: { zh: '选择经营难度并开业', en: 'Select Difficulty & Launch' },
+  nextStep: { zh: '下一步 →', en: 'Next →' },
+  prevStep: { zh: '← 上一步', en: '← Back' },
+  launchHotel: { zh: '接管酒店 · 开业大吉 →', en: 'Take Over Hotel · Open Now →' },
+  continueSaved: { zh: '继续存档', en: 'Continue Save' },
+  unlockAllTestOn: { zh: '全剧本测试：已开启', en: 'Test Unlock All: ON' },
+  unlockAllTestOff: { zh: '一键解锁全剧本（测试）', en: 'Unlock All Scenarios (Test)' },
+  lockedLabel: { zh: '未解锁', en: 'Locked' },
+  unlockedLabel: { zh: '已解锁', en: 'Unlocked' },
+  roomsUnit: { zh: '间房', en: 'Rooms' },
+  dailyRentPrefix: { zh: '日租', en: 'Daily FC' },
+  endlessBestPrefix: { zh: '无尽纪录', en: 'Endless Best' },
+  daysUnit: { zh: '天', en: 'd' },
+  metaBestGrade: { zh: '历史最高段位', en: 'Best Grade' },
+  metaTitlesCount: { zh: '称号图鉴', en: 'Titles' },
+
+  // Masthead
+  quarterPill: { zh: 'Q', en: 'Q' },
+  inflationShort: { zh: '租金通胀', en: 'Rent Inflation' },
+  cashLabel: { zh: '账面现金', en: 'Cash' },
+  ratingLabel: { zh: '口碑评分', en: 'Rating' },
+  facilityLabel: { zh: '设施新旧', en: 'Facility' },
+  membersLabel: { zh: '自有会员', en: 'Members' },
+  retireEndlessBtn: { zh: '主动退休', en: 'Retire' },
+  cycleMilestone10: { zh: 'D10 账单', en: 'D10 Bill' },
+  cycleMilestone20: { zh: 'D20 账单', en: 'D20 Bill' },
+  cycleMilestone25: { zh: 'D25 旺季峰会', en: 'D25 Peak' },
+
+  // Weather
+  weatherLabels: {
+    sunny: { zh: '晴朗好天气', en: 'Sunny' },
+    cloudy: { zh: '多云平稳', en: 'Cloudy' },
+    rain: { zh: '阴雨降温', en: 'Rainy' },
+    extreme: { zh: '暴雨/台风预警', en: 'Extreme Storm' },
+  },
+
+  // Operations Dock
+  roomPriceLabel: { zh: '今日房间定价 (ADR)', en: 'Room Rate (ADR)' },
+  snapFairPrice: { zh: '贴合参考价', en: 'Match Fair Rate' },
+  otaQuotaLabel: { zh: 'OTA 平台放房配额', en: 'OTA Room Quota' },
+  otaQuotaAllocated: { zh: '平台', en: 'OTA' },
+  otaQuotaMembers: { zh: '留给直订与散客', en: 'Direct & Walk-in' },
+  tycoonOtaNotice: {
+    zh: '地产老炮特质：前 30 天禁用 OTA（仅靠自有会员、散客与协议团生存）',
+    en: 'Real Estate Veteran Trait: OTA disabled Days 1–30 (Direct, Walk-in & Group only)',
+  },
+  presetAllOta: { zh: '全放平台', en: 'Max OTA' },
+  presetBalanced: { zh: '留房给会员', en: 'Reserve Members' },
+  presetPrivateOnly: { zh: '全留直订', en: 'Direct Only' },
+  groupOfferTitle: { zh: '协议团单邀约', en: 'Corporate / Group Offer' },
+  groupDecline: { zh: '婉拒', en: 'Decline' },
+  groupAccept: { zh: '接团', en: 'Accept' },
+  staffingTitle: { zh: '今日员工排班', en: 'Daily Staffing' },
+  expectedOccupancyTitle: { zh: '预计入住率', en: 'Expected Occupancy' },
+  day1Tip: {
+    zh: '💡 提示：调整房价和配额观察预计入住率变化，满意后开店迎客',
+    en: '💡 Tip: Tune ADR and channel quota to see Expected Occupancy before opening',
+  },
+  openBusinessBtn: { zh: '▶ 开店营业 · 迎接今晚客流', en: '▶ Open for Tonight’s Check-Ins' },
+
+  // Event & Result Phase
+  eventChoicesAria: { zh: '事件应对选择', en: 'Event Choices' },
+  eventOutcomeHeading: { zh: '事件结果反馈', en: 'Event Outcome' },
+  proceedToAuditBtn: { zh: '确认结果 · 查看夜审报表 →', en: 'Continue to Night Audit →' },
+  immunityTriggeredBanner: {
+    zh: '🛡️ 前 OTA 资深 BD 免死金牌生效：已自动抵消本次平台限流惩罚！',
+    en: '🛡️ Ex-OTA BD Immunity Activated: Blocked the OTA traffic throttle penalty!',
+  },
+
+  // Audit Phase
+  nightSummaryTitle: { zh: '第 {day} 夜结算净变动', en: 'Night {day} Net Cash Change' },
+  revparLabel: { zh: 'RevPAR', en: 'RevPAR' },
+  toggleLedgerShow: { zh: '展开财务明细账单 ▾', en: 'Show Financial Ledger ▾' },
+  toggleLedgerHide: { zh: '收起财务明细账单 ▴', en: 'Hide Financial Ledger ▴' },
+  nightReviewsTitle: { zh: '💬 今夜住客评价（可回复提口碑）', en: '💬 Tonight’s Guest Reviews' },
+  replyBtn: { zh: '回复拉好感', en: 'Reply' },
+  repliedDone: { zh: '已暖心回复 ✓', en: 'Replied ✓' },
+  maintenanceTitle: { zh: '🔧 当日工程养护', en: '🔧 Facility Maintenance' },
+  maintenanceBtn: { zh: '日常维护', en: 'Maintain' },
+  maintenanceDone: { zh: '今日已维护 ✓', en: 'Maintained ✓' },
+  advanceDayBtn: { zh: '进入第 {day} 天 →', en: 'Start Day {day} →' },
+  day30FinishBtn: { zh: '第 30 夜收官 · 查看经营成绩单 →', en: 'Day 30 Complete · View Final Report →' },
+
+  // Endless Quarter Briefing Modal
+  quarterBriefingBadge: { zh: '无尽通胀模式 · 新季度来袭', en: 'Endless Inflation · New Quarter' },
+  quarterBriefingTitle: {
+    zh: 'Q{quarter} 新季度房东涨租与商圈升级',
+    en: 'Q{quarter}: Landlord Rent Hike & District Rivals',
+  },
+  quarterBriefingBtn: { zh: '迎战新季度 →', en: 'Face the New Quarter →' },
+
+  // Final Report
+  victoryBadge: { zh: '30 天求生通关', en: '30-Day Victory' },
+  endlessReportBadge: { zh: '无尽模式结算', en: 'Endless Mode Settlement' },
+  bankruptBadge: { zh: '现金流断裂破产', en: 'Bankruptcy Settlement' },
+  enterEndlessBtn: {
+    zh: '🔥 继续掌舵（进入无尽通胀模式）→',
+    en: '🔥 Stay at the Helm (Endless Inflation Mode) →',
+  },
+  restartSameBtn: { zh: '同配置重开一局', en: 'Replay Same Build' },
+  backToWizardBtn: { zh: '返回三步开局页', en: 'Back to Setup Wizard' },
+} as const;

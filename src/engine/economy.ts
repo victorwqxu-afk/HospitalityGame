@@ -1,14 +1,21 @@
+import { PERSONAS } from '../data/personas';
+import { SCENARIOS } from '../data/scenarios';
 import {
+  ENDLESS_QUARTER_DEMAND_PRESSURE,
+  INITIAL_FACILITY_CONDITION,
   INITIAL_FC_PER_DAY,
-  getDifficultyConfig,
+  INITIAL_OTA_SCORE,
+  INITIAL_RATING,
   INITIAL_VC_PER_ROOM,
   MARKET_CONDITIONS,
   MAX_ADR,
   MIN_ADR,
   MIN_FAIR_PRICE_ANCHOR,
+  MIN_OTA_COMMISSION_RATE,
   MIN_VC_PER_ROOM,
   OTA_COMMISSION_RATE,
   STAFFING_MODES,
+  getDifficultyConfig,
 } from './constants';
 import {
   getExpansionBonuses,
@@ -17,6 +24,7 @@ import {
 } from './expansions';
 import type {
   ActiveBuff,
+  ActiveModifier,
   DailyAuditResult,
   DailyDecision,
   DaySchedule,
@@ -32,6 +40,9 @@ import { UPGRADES } from './upgrades';
 export interface ResolvedDayEffects {
   eventCashDelta: number;
   ratingDelta: number;
+  otaScoreDelta: number;
+  otaRelationDelta: number;
+  facilityConditionDelta: number;
   fairPricePermanentDelta: number;
   memberPoolDelta: number;
   unavailableRoomsToday: number;
@@ -62,6 +73,8 @@ export interface BuffSummary {
   unavailableRooms: number;
   lockedAdrDiscount: number;
   conversionRateBonus: number;
+  tempClosedRooms: number;
+  tempFcDelta: number;
 }
 
 export function clamp(val: number, min: number, max: number): number {
@@ -72,12 +85,41 @@ export function roundRating(val: number): number {
   return Math.round(clamp(val, 1.0, 5.0) * 100) / 100;
 }
 
-export function calculateBaseDemand(rating: number): number {
+export function calculateBaseDemand(
+  rating: number,
+  reputationSensitivity = 1.0,
+  quarter = 1,
+): number {
   const r = clamp(rating, 1.0, 5.0);
-  if (r >= 3.0) {
-    return 0.4 + (r - 3.0) * 0.11;
-  }
-  return Math.max(0.14, 0.4 - (3.0 - r) * 0.16);
+  const slope = r >= 3.0 ? 0.2 : 0.3;
+  const repEffect = (r - 4.0) * slope * reputationSensitivity;
+  const competitionPenalty = Math.max(0, quarter - 1) * ENDLESS_QUARTER_DEMAND_PRESSURE;
+  return clamp(0.65 + repEffect - competitionPenalty, 0.08, 1.25);
+}
+
+export function calculatePriceElasticity(
+  adr: number,
+  marketFairPrice: number,
+  priceElasticity: number,
+): number {
+  const delta = (adr - marketFairPrice) / Math.max(1, marketFairPrice);
+  return Math.exp(-priceElasticity * delta);
+}
+
+export function calculateElasticity(
+  adr: number,
+  marketFairPrice: number,
+  priceElasticity: number,
+  isLoyalMember: boolean,
+): number {
+  const effectiveK =
+    isLoyalMember && adr > marketFairPrice ? priceElasticity * 0.78 : priceElasticity;
+  return calculatePriceElasticity(adr, marketFairPrice, effectiveK);
+}
+
+export function isOtaLocked(state: Pick<GameState, 'personaId' | 'day'>): boolean {
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
+  return Boolean(persona && persona.otaLockedUntilDay > 0 && state.day <= persona.otaLockedUntilDay);
 }
 
 export function getUpgradeBonuses(ownedUpgrades: UpgradeId[]): UpgradeBonusSummary {
@@ -106,7 +148,10 @@ export function getUpgradeBonuses(ownedUpgrades: UpgradeId[]): UpgradeBonusSumma
   };
 }
 
-export function getBuffSummary(activeBuffs: ActiveBuff[]): BuffSummary {
+export function getBuffSummary(
+  activeBuffs: ActiveBuff[],
+  activeModifiers: ActiveModifier[] = [],
+): BuffSummary {
   let demandMult = 1.0;
   let memberDemandMult = 1.0;
   let vcDelta = 0;
@@ -117,6 +162,8 @@ export function getBuffSummary(activeBuffs: ActiveBuff[]): BuffSummary {
   let unavailableRooms = 0;
   let lockedAdrDiscount = 0;
   let conversionRateBonus = 0;
+  let tempClosedRooms = 0;
+  let tempFcDelta = 0;
 
   for (const b of activeBuffs) {
     if (b.demandMultMod) demandMult *= 1 + b.demandMultMod;
@@ -133,6 +180,15 @@ export function getBuffSummary(activeBuffs: ActiveBuff[]): BuffSummary {
     if (b.conversionRateBonus) conversionRateBonus += b.conversionRateBonus;
   }
 
+  for (const m of activeModifiers) {
+    if (m.tempClosedRooms) tempClosedRooms += m.tempClosedRooms;
+    if (m.tempFcDelta) tempFcDelta += m.tempFcDelta;
+    if (m.demandMultiplier !== undefined) demandMult *= m.demandMultiplier;
+    if (m.otaTrafficMult !== undefined) otaTrafficMult *= m.otaTrafficMult;
+    if (m.vcDelta) vcDelta += m.vcDelta;
+    if (m.fairPriceMod) fairPriceMod += m.fairPriceMod;
+  }
+
   return {
     demandMult: Math.max(0.2, demandMult),
     memberDemandMult: Math.max(0.2, memberDemandMult),
@@ -141,16 +197,18 @@ export function getBuffSummary(activeBuffs: ActiveBuff[]): BuffSummary {
     fairPriceMod,
     otaCommissionDelta,
     otaTrafficMult: Math.max(0.1, otaTrafficMult),
-    unavailableRooms,
+    unavailableRooms: unavailableRooms + tempClosedRooms,
     lockedAdrDiscount,
     conversionRateBonus,
+    tempClosedRooms,
+    tempFcDelta,
   };
 }
 
 export function getEffectiveBaseFairPrice(state: GameState): number {
   const upg = getUpgradeBonuses(state.ownedUpgrades);
   const exp = getExpansionBonuses(state);
-  const buff = getBuffSummary(state.activeBuffs);
+  const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
   return Math.max(
     MIN_FAIR_PRICE_ANCHOR,
     state.fairPrice + upg.fairPriceBonus + exp.fairPriceBonus + buff.fairPriceMod,
@@ -164,7 +222,7 @@ export function getMarketFairPrice(state: GameState, daySchedule: DaySchedule): 
 }
 
 export function getEffectiveAdrCeiling(state: GameState, daySchedule: DaySchedule): number {
-  const buff = getBuffSummary(state.activeBuffs);
+  const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
   if (buff.lockedAdrDiscount <= 0) return MAX_ADR;
   const marketFair = getMarketFairPrice(state, daySchedule);
   return clamp(
@@ -172,20 +230,6 @@ export function getEffectiveAdrCeiling(state: GameState, daySchedule: DaySchedul
     MIN_ADR,
     MAX_ADR,
   );
-}
-
-export function calculateElasticity(
-  adr: number,
-  marketFairPrice: number,
-  condition: MarketConditionConfig,
-  isMember: boolean,
-): number {
-  const delta = (adr - marketFairPrice) / Math.max(1, marketFairPrice);
-  if (delta >= 0) {
-    const dampener = isMember ? 0.72 : 1.0;
-    return Math.exp(-dampener * condition.upElasticity * delta);
-  }
-  return 1 + 0.7 * (1 - Math.exp(condition.downElasticity * 2.2 * delta));
 }
 
 export function getPricingRiskTag(
@@ -196,33 +240,43 @@ export function getPricingRiskTag(
 ): {
   level: 'dumping' | 'fair' | 'premium' | 'gouge';
   label: string;
+  labelEn: string;
   hint: string;
+  hintEn: string;
 } {
   if (adr < marketFairPrice * 0.85) {
     return {
       level: 'dumping',
       label: '低价伤口碑',
-      hint: '低于市场参考价 85%，容易引来低素质差评并拉低长期参考房价。',
+      labelEn: 'Discount Risk',
+      hint: '低于市场参考价 85%，容易引来低价差评并拉低公允房价锚点。',
+      hintEn: 'Below 85% fair price; hurts guest quality & lowers future rate anchor.',
     };
   }
   if (adr > marketFairPrice * (condition.gougeThreshold + gougeBonus)) {
     return {
       level: 'gouge',
       label: '涨价过猛风险',
-      hint: '明显超出客人心理预期，容易被吐槽“太贵宰客”导致口碑大跌！',
+      labelEn: 'Overpriced Risk',
+      hint: '明显超出客人心理预期，容易被吐槽“宰客”导致口碑大跌！',
+      hintEn: 'Far above market expectations; high risk of gouge complaints.',
     };
   }
   if (adr > marketFairPrice * 1.08) {
     return {
       level: 'premium',
-      label: '高价多赚区间',
-      hint: '趁客流旺季适度加价，能明显拉高每间房毛利。',
+      label: '高价溢价区间',
+      labelEn: 'Premium Margin',
+      hint: '趁客流旺季适度加价，能明显拉高单房净贡献。',
+      hintEn: 'Solid premium pricing on strong demand days.',
     };
   }
   return {
     level: 'fair',
     label: '价格合适',
-    hint: '贴合今天市场预期，既能保入住又能稳步涨口碑。',
+    labelEn: 'Fair Rate',
+    hint: '贴合今日市场公允价，入住与口碑平衡稳妥。',
+    hintEn: 'Aligned with market expectations—healthy occupancy & reputation.',
   };
 }
 
@@ -234,11 +288,14 @@ export interface DecisionForecastPreview {
   staffMode: StaffingMode;
   staffCostDelta: number;
   availableRooms: number;
+  tempClosedRooms: number;
+  otaLocked: boolean;
   groupRooms: number;
   otaCap: number;
   reservedForMembers: number;
   estOtaDemand: number;
   estMemberDemand: number;
+  estWalkinDemand: number;
   estRoomsLow: number;
   estRoomsHigh: number;
   estOccLow: number;
@@ -253,15 +310,30 @@ export interface DecisionForecastPreview {
 
 function computeBranchProfit(
   branchBaseProfit: number,
-  condition: MarketConditionConfig,
+  dayDemandMult: number,
   rating: number,
 ): number {
   if (branchBaseProfit <= 0) return 0;
   return Math.round(
     branchBaseProfit *
-      (0.72 + 0.36 * condition.demandMult) *
+      (0.72 + 0.36 * dayDemandMult) *
       (0.85 + 0.1 * Math.max(0, rating - 3.0)),
   );
+}
+
+function getEffectiveDailyFc(
+  state: GameState,
+  expExtraFc: number,
+  staffCostDelta: number,
+  buff: BuffSummary,
+  extraFcToday = 0,
+): number {
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
+  const diff = getDifficultyConfig(state.difficulty);
+  const scenarioFc = state.baseFcPerDay ?? INITIAL_FC_PER_DAY;
+  const inflation = state.inflationMultiplier ?? 1;
+  const baseFc = Math.round(scenarioFc * persona.fcMultiplier * inflation * diff.fcMult);
+  return Math.max(0, baseFc + expExtraFc + staffCostDelta + buff.fcDelta + buff.tempFcDelta + extraFcToday);
 }
 
 export function estimateDecisionPreview(
@@ -270,13 +342,16 @@ export function estimateDecisionPreview(
 ): DecisionForecastPreview {
   const safeDay = clamp(Math.round(Number.isFinite(state.day) ? state.day : 1), 1, state.schedule.length);
   const daySchedule = state.schedule[safeDay - 1];
+  const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
   const condition = MARKET_CONDITIONS[daySchedule.conditionId];
   const upg = getUpgradeBonuses(state.ownedUpgrades);
   const exp = getExpansionBonuses(state);
-  const buff = getBuffSummary(state.activeBuffs);
+  const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
+  const diff = getDifficultyConfig(state.difficulty);
   const totalRooms = Math.max(1, getTotalRooms(state));
-  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : 3.3;
-  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
+  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : INITIAL_RATING;
+  const safeOtaScore = Number.isFinite(state.otaScore) ? clamp(state.otaScore, 1.0, 5.0) : INITIAL_OTA_SCORE;
+  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 15;
 
   const staffMode: StaffingMode =
     decision.staffMode === 'lean' ||
@@ -292,61 +367,106 @@ export function estimateDecisionPreview(
   const rawAdr = Number.isFinite(decision.adr) ? decision.adr : marketFairPrice;
   const effectiveAdr = clamp(rawAdr, MIN_ADR, adrCeiling);
   const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
+  const otaLocked = isOtaLocked(state);
 
   const groupRooms =
     decision.acceptGroup && daySchedule.groupOffer
       ? Math.min(availableRooms, daySchedule.groupOffer.rooms)
       : 0;
   const remAfterGroup = Math.max(0, availableRooms - groupRooms);
-  const rawQuota = Number.isFinite(decision.otaQuota) ? decision.otaQuota : remAfterGroup;
-  const otaCap = clamp(rawQuota, 0, remAfterGroup);
+  const rawQuota = otaLocked
+    ? 0
+    : Number.isFinite(decision.otaQuota)
+      ? decision.otaQuota
+      : remAfterGroup;
+  const otaCap = otaLocked ? 0 : clamp(rawQuota, 0, remAfterGroup);
   const reservedForMembers = Math.max(0, remAfterGroup - otaCap);
 
-  const baseDemand = calculateBaseDemand(safeRating);
-  const eOta = calculateElasticity(effectiveAdr, marketFairPrice, condition, false);
-  const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
-
-  const estOtaDemand = Math.round(
-    totalRooms * baseDemand * condition.demandMult * buff.demandMult * getDifficultyConfig(state.difficulty).demandMult * buff.otaTrafficMult * eOta,
+  const baseDemand = calculateBaseDemand(
+    safeRating,
+    scenario.reputationSensitivity,
+    state.quarter ?? 1,
   );
-  const estMemberDemand = Math.round(
-    safeMemberPool *
-      (0.55 + 0.32 * condition.demandMult) *
-      buff.demandMult *
-      buff.memberDemandMult *
-      eMember,
+  const dayMult = daySchedule.dayDemandMultiplier ?? condition.demandMult;
+  const eOta = calculateElasticity(effectiveAdr, marketFairPrice, scenario.priceElasticity, false);
+  const eMember = calculateElasticity(effectiveAdr, marketFairPrice, scenario.priceElasticity, true);
+
+  const otaScoreFactor = clamp(0.88 + (safeOtaScore - 3.6) * 0.08, 0.7, 1.15);
+  const totalDemandMult = buff.demandMult * diff.demandMult;
+
+  const estOtaDemand = otaLocked
+    ? 0
+    : Math.max(
+        0,
+        Math.round(
+          totalRooms *
+            baseDemand *
+            dayMult *
+            totalDemandMult *
+            buff.otaTrafficMult *
+            otaScoreFactor *
+            eOta *
+            0.72,
+        ),
+      );
+  const estWalkinDemand = Math.max(
+    0,
+    Math.round(
+      totalRooms *
+        baseDemand *
+        dayMult *
+        totalDemandMult *
+        eOta *
+        (otaLocked ? 0.40 : 0.26),
+    ),
+  );
+  const estMemberDemand = Math.max(
+    0,
+    Math.round(
+      safeMemberPool *
+        0.19 *
+        (0.55 + 0.45 * dayMult) *
+        totalDemandMult *
+        buff.memberDemandMult *
+        eMember,
+    ),
   );
 
-  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, safeRating);
+  const branchProfit = computeBranchProfit(exp.branchBaseProfit, dayMult, safeRating);
+  const baseCommRate = state.baseOtaCommissionRate ?? OTA_COMMISSION_RATE;
+  const baseVc = state.baseVcPerRoom ?? INITIAL_VC_PER_ROOM;
 
   const calcNetForFactor = (factor: number) => {
     const otaDemandVar = Math.max(0, Math.round(estOtaDemand * factor));
     const memberDemandVar = Math.max(0, Math.round(estMemberDemand * factor));
+    const walkinDemandVar = Math.max(0, Math.round(estWalkinDemand * factor));
+
     const otaSold = Math.min(remAfterGroup, otaCap, otaDemandVar);
-    const memberSold = Math.min(Math.max(0, remAfterGroup - otaSold), memberDemandVar);
-    const totalSold = groupRooms + otaSold + memberSold;
+    const remAfterOta = Math.max(0, remAfterGroup - otaSold);
+    const memberSold = Math.min(remAfterOta, memberDemandVar);
+    const remAfterMem = Math.max(0, remAfterOta - memberSold);
+    const walkinSold = Math.min(remAfterMem, walkinDemandVar);
+
+    const totalSold = groupRooms + otaSold + memberSold + walkinSold;
     const groupRev =
       groupRooms > 0 && daySchedule.groupOffer
         ? groupRooms * daySchedule.groupOffer.pricePerRoom
         : 0;
     const otaRev = otaSold * effectiveAdr;
-    const memberRev = memberSold * effectiveAdr;
-    const commRate = Math.max(0.05, OTA_COMMISSION_RATE + buff.otaCommissionDelta);
+    const directRev = (memberSold + walkinSold) * effectiveAdr;
+    const commRate = Math.max(MIN_OTA_COMMISSION_RATE, baseCommRate + buff.otaCommissionDelta);
     const commission = Math.round(otaRev * commRate);
     const restaurantProfit = Math.round(totalSold * exp.restaurantProfitPerRoom);
-    const effectiveVc = Math.max(
-      MIN_VC_PER_ROOM,
-      INITIAL_VC_PER_ROOM - upg.vcReduction + buff.vcDelta,
-    );
+    const effectiveVc = Math.max(MIN_VC_PER_ROOM, baseVc - upg.vcReduction + buff.vcDelta);
     const vc = totalSold * effectiveVc;
-    const fc = Math.max(0, INITIAL_FC_PER_DAY + getDifficultyConfig(state.difficulty).fcExtra + exp.extraFc + staffCostDelta + buff.fcDelta);
+    const fc = getEffectiveDailyFc(state, exp.extraFc, staffCostDelta, buff, 0);
     const profit = Math.round(
-      groupRev + otaRev + memberRev - commission + restaurantProfit + branchProfit - vc - fc,
+      groupRev + otaRev + directRev - commission + restaurantProfit + branchProfit - vc - fc,
     );
     return { totalSold, profit, restaurantProfit };
   };
 
-  const low = calcNetForFactor(0.85);
+  const low = calcNetForFactor(0.86);
   const high = calcNetForFactor(1.12);
 
   return {
@@ -357,11 +477,14 @@ export function estimateDecisionPreview(
     staffMode,
     staffCostDelta,
     availableRooms,
+    tempClosedRooms: buff.tempClosedRooms,
+    otaLocked,
     groupRooms,
     otaCap,
     reservedForMembers,
     estOtaDemand,
     estMemberDemand,
+    estWalkinDemand,
     estRoomsLow: Math.min(low.totalSold, high.totalSold),
     estRoomsHigh: Math.max(low.totalSold, high.totalSold),
     estOccLow: Math.min(low.totalSold, high.totalSold) / totalRooms,
@@ -383,6 +506,9 @@ export function estimateDecisionPreview(
 export const EMPTY_RESOLVED_EFFECTS: ResolvedDayEffects = {
   eventCashDelta: 0,
   ratingDelta: 0,
+  otaScoreDelta: 0,
+  otaRelationDelta: 0,
+  facilityConditionDelta: 0,
   fairPricePermanentDelta: 0,
   memberPoolDelta: 0,
   unavailableRoomsToday: 0,
@@ -394,25 +520,43 @@ export const EMPTY_RESOLVED_EFFECTS: ResolvedDayEffects = {
   otaCommissionDeltaToday: 0,
 };
 
+export interface DaySettlementExtraCash {
+  loanRepaidAmount?: number;
+  receivableCollectedAmount?: number;
+  deferredBillPaidAmount?: number;
+}
+
 export function simulateDaySettlement(
   state: GameState,
   decision: DailyDecision,
   eventEffects: ResolvedDayEffects = EMPTY_RESOLVED_EFFECTS,
   eventResolution?: EventResolution,
-  loanRepaidAmount = 0,
+  extraCash: number | DaySettlementExtraCash = 0,
 ): {
   audit: DailyAuditResult;
   nextFairPrice: number;
   nextRating: number;
+  nextOtaScore: number;
+  nextOtaRelation: number;
+  nextFacilityCondition: number;
   nextMemberPool: number;
   nextCash: number;
 } {
+  const cashMeta: DaySettlementExtraCash =
+    typeof extraCash === 'number' ? { loanRepaidAmount: extraCash } : extraCash;
+  const loanRepaidAmount = cashMeta.loanRepaidAmount ?? 0;
+  const receivableCollectedAmount = cashMeta.receivableCollectedAmount ?? 0;
+  const deferredBillPaidAmount = cashMeta.deferredBillPaidAmount ?? 0;
+
   const safeDay = clamp(Math.round(Number.isFinite(state.day) ? state.day : 1), 1, state.schedule.length);
   const daySchedule = state.schedule[safeDay - 1];
+  const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
+  const persona = PERSONAS[state.personaId ?? 'auditor'];
   const condition = MARKET_CONDITIONS[daySchedule.conditionId];
   const upg = getUpgradeBonuses(state.ownedUpgrades);
   const exp = getExpansionBonuses(state);
-  const buff = getBuffSummary(state.activeBuffs);
+  const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
+  const diff = getDifficultyConfig(state.difficulty);
   const totalRooms = Math.max(1, getTotalRooms(state));
   const maxMemberPool = getMaxMemberPool(state);
 
@@ -428,8 +572,8 @@ export function simulateDaySettlement(
   const compedRooms = Math.min(baseAvailable, eventEffects.freeRoomCountToday);
   const availableRooms = Math.max(0, baseAvailable - compedRooms);
 
-  // Channel waterfall:
-  // 1. Accepted group offer locks rooms first (0% platform commission)
+  const otaLocked = isOtaLocked(state);
+
   const groupOffer = daySchedule.groupOffer;
   const groupSold =
     decision.acceptGroup && groupOffer
@@ -438,53 +582,96 @@ export function simulateDaySettlement(
   const groupRevenue = groupSold > 0 && groupOffer ? groupSold * groupOffer.pricePerRoom : 0;
 
   const remAfterGroup = Math.max(0, availableRooms - groupSold);
-  const rawQuota = Number.isFinite(decision.otaQuota) ? decision.otaQuota : remAfterGroup;
-  const effectiveOtaQuota = clamp(rawQuota, 0, remAfterGroup);
+  const rawQuota = otaLocked
+    ? 0
+    : Number.isFinite(decision.otaQuota)
+      ? decision.otaQuota
+      : remAfterGroup;
+  const effectiveOtaQuota = otaLocked ? 0 : clamp(rawQuota, 0, remAfterGroup);
 
-  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : 3.3;
-  const baseDemand = calculateBaseDemand(safeRating);
-  const eOta = calculateElasticity(effectiveAdr, marketFairPrice, condition, false);
-  const eMember = calculateElasticity(effectiveAdr, marketFairPrice, condition, true);
+  const safeRating = Number.isFinite(state.rating) ? clamp(state.rating, 1.0, 5.0) : INITIAL_RATING;
+  const safeOtaScore = Number.isFinite(state.otaScore) ? clamp(state.otaScore, 1.0, 5.0) : INITIAL_OTA_SCORE;
+  const safeOtaRel = Number.isFinite(state.otaRelation) ? clamp(state.otaRelation, 0, 100) : 60;
+  const facilityBefore = Number.isFinite(state.facilityCondition)
+    ? clamp(state.facilityCondition, 0, 100)
+    : INITIAL_FACILITY_CONDITION;
 
-  const totalDemandMult = buff.demandMult * eventEffects.demandMultToday * getDifficultyConfig(state.difficulty).demandMult;
+  const baseDemand = calculateBaseDemand(
+    safeRating,
+    scenario.reputationSensitivity,
+    state.quarter ?? 1,
+  );
+  const dayMult = daySchedule.dayDemandMultiplier ?? condition.demandMult;
+  const eOta = calculateElasticity(effectiveAdr, marketFairPrice, scenario.priceElasticity, false);
+  const eMember = calculateElasticity(effectiveAdr, marketFairPrice, scenario.priceElasticity, true);
+
+  const otaScoreFactor = clamp(0.88 + (safeOtaScore - 3.6) * 0.08, 0.7, 1.15);
+  const totalDemandMult = buff.demandMult * eventEffects.demandMultToday * diff.demandMult;
   const totalOtaTrafficMult = buff.otaTrafficMult * eventEffects.otaTrafficMultToday;
 
-  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 2.0;
-  const otaDemand = Math.max(
+  const safeMemberPool = Number.isFinite(state.memberPool) ? Math.max(0, state.memberPool) : 15;
+  const otaDemand = otaLocked
+    ? 0
+    : Math.max(
+        0,
+        Math.round(
+          totalRooms *
+            baseDemand *
+            dayMult *
+            totalDemandMult *
+            totalOtaTrafficMult *
+            otaScoreFactor *
+            eOta *
+            0.72,
+        ),
+      );
+  const walkinDemand = Math.max(
     0,
-    Math.round(totalRooms * baseDemand * condition.demandMult * totalDemandMult * totalOtaTrafficMult * eOta),
+    Math.round(
+      totalRooms *
+        baseDemand *
+        dayMult *
+        totalDemandMult *
+        eOta *
+        (otaLocked ? 0.40 : 0.26),
+    ),
   );
   const memberDemand = Math.max(
     0,
     Math.round(
       safeMemberPool *
-        (0.55 + 0.32 * condition.demandMult) *
+        0.19 *
+        (0.55 + 0.45 * dayMult) *
         totalDemandMult *
         buff.memberDemandMult *
         eMember,
     ),
   );
 
-  // 2. Platform channel books early up to quota cap
-  const otaSold = Math.min(remAfterGroup, effectiveOtaQuota, otaDemand);
+  // Channel waterfall: Group -> OTA -> Loyal Members -> Direct Walk-in
+  const otaSold = otaLocked ? 0 : Math.min(remAfterGroup, effectiveOtaQuota, otaDemand);
   const otaRevenue = otaSold * effectiveAdr;
 
-  // 3. Returning guests book remaining available rooms with 0% commission
   const remAfterOta = Math.max(0, remAfterGroup - otaSold);
   const memberSold = Math.min(remAfterOta, memberDemand);
   const memberRevenue = memberSold * effectiveAdr;
   const memberTurnedAway = Math.max(0, memberDemand - memberSold);
 
-  const roomsSold = groupSold + otaSold + memberSold;
-  const occ = roomsSold / totalRooms;
-  const revenue = groupRevenue + otaRevenue + memberRevenue;
+  const remAfterMembers = Math.max(0, remAfterOta - memberSold);
+  const walkinSold = Math.min(remAfterMembers, walkinDemand);
+  const walkinRevenue = walkinSold * effectiveAdr;
 
+  const roomsSold = groupSold + otaSold + memberSold + walkinSold;
+  const occ = roomsSold / totalRooms;
+  const revenue = groupRevenue + otaRevenue + memberRevenue + walkinRevenue;
+
+  const baseCommRate = state.baseOtaCommissionRate ?? OTA_COMMISSION_RATE;
   const effectiveCommRate = Math.max(
-    0.05,
-    OTA_COMMISSION_RATE + buff.otaCommissionDelta + eventEffects.otaCommissionDeltaToday,
+    MIN_OTA_COMMISSION_RATE,
+    baseCommRate + buff.otaCommissionDelta + eventEffects.otaCommissionDeltaToday,
   );
   const commission = Math.round(otaRevenue * effectiveCommRate);
-  const commissionSavedByMembers = Math.round(memberRevenue * effectiveCommRate);
+  const commissionSavedByMembers = Math.round((memberRevenue + walkinRevenue) * effectiveCommRate);
 
   const staffMode: StaffingMode =
     decision.staffMode === 'lean' ||
@@ -496,28 +683,50 @@ export function simulateDaySettlement(
   const staffGougeBonus = staffMode === 'premium' ? 0.06 : 0;
 
   const restaurantProfit = Math.round(roomsSold * exp.restaurantProfitPerRoom);
-  const branchProfit = computeBranchProfit(exp.branchBaseProfit, condition, safeRating);
+  const branchProfit = computeBranchProfit(exp.branchBaseProfit, dayMult, safeRating);
 
+  const baseVc = state.baseVcPerRoom ?? INITIAL_VC_PER_ROOM;
   const effectiveVcPerRoom = Math.max(
     MIN_VC_PER_ROOM,
-    INITIAL_VC_PER_ROOM - upg.vcReduction + buff.vcDelta + eventEffects.extraVcToday,
+    baseVc - upg.vcReduction + buff.vcDelta + eventEffects.extraVcToday,
   );
   const vc = (roomsSold + compedRooms) * effectiveVcPerRoom;
-  const fc = Math.max(
-    0,
-    INITIAL_FC_PER_DAY + getDifficultyConfig(state.difficulty).fcExtra + exp.extraFc + staffCostDelta + buff.fcDelta + eventEffects.extraFcToday,
+  const fc = getEffectiveDailyFc(
+    state,
+    exp.extraFc,
+    staffCostDelta,
+    buff,
+    eventEffects.extraFcToday,
   );
 
   const operatingProfit = Math.round(
     revenue - commission + restaurantProfit + branchProfit - vc - fc,
   );
-  const netCashChange = Math.round(operatingProfit + eventEffects.eventCashDelta - loanRepaidAmount);
+  const netCashChange = Math.round(
+    operatingProfit +
+      eventEffects.eventCashDelta +
+      receivableCollectedAmount -
+      deferredBillPaidAmount -
+      loanRepaidAmount,
+  );
   const baseCash = Number.isFinite(state.cash) ? state.cash : 0;
   const nextCash = Math.round(baseCash + netCashChange);
   const revPAR = Math.round(revenue / totalRooms);
 
+  // Facility wear & tear (driven by scenario.facilityDecayMultiplier & persona.facilityDecayMultiplier)
+  const renoLv = state.renovationLevel ?? 0;
+  const renoProtection = renoLv >= 3 ? 0.72 : renoLv === 2 ? 0.85 : 1.0;
+  const dailyWear =
+    (1.2 + occ * 0.9) *
+    scenario.facilityDecayMultiplier *
+    persona.facilityDecayMultiplier *
+    renoProtection;
+  const nextFacilityCondition =
+    Math.round(clamp(facilityBefore - dailyWear + eventEffects.facilityConditionDelta, 0, 100) * 10) /
+    10;
+
   const ratingBreakdown: RatingReason[] = [];
-  const safeFairAnchor = Number.isFinite(state.fairPrice) ? state.fairPrice : 300;
+  const safeFairAnchor = Number.isFinite(state.fairPrice) ? state.fairPrice : scenario.initialFairPrice;
   let nextFairPrice = Math.max(
     MIN_FAIR_PRICE_ANCHOR,
     safeFairAnchor + eventEffects.fairPricePermanentDelta,
@@ -525,63 +734,110 @@ export function simulateDaySettlement(
 
   const effectiveGouge = condition.gougeThreshold + exp.gougeBonus + staffGougeBonus;
 
-  if (effectiveAdr < marketFairPrice * 0.85 && otaSold + memberSold > 0) {
-    ratingBreakdown.push({ label: '低价招揽拉低客群体验', delta: -0.08 });
+  if (effectiveAdr < marketFairPrice * 0.85 && otaSold + memberSold + walkinSold > 0) {
+    ratingBreakdown.push({
+      label: '低价招揽拉低客群体验',
+      labelI18n: { zh: '低价招揽拉低客群体验', en: 'Heavy discounting lowered guest quality' },
+      delta: -0.08,
+    });
     nextFairPrice = Math.max(MIN_FAIR_PRICE_ANCHOR, nextFairPrice - 3);
   } else if (
     effectiveAdr > marketFairPrice * effectiveGouge &&
-    otaSold + memberSold > 0
+    otaSold + memberSold + walkinSold > 0
   ) {
     const overRatio = effectiveAdr / (marketFairPrice * effectiveGouge);
     const gougePenalty = overRatio > 1.2 ? -0.28 : -0.18;
-    ratingBreakdown.push({ label: '定价过高遭住客差评投诉', delta: gougePenalty });
+    ratingBreakdown.push({
+      label: '定价过高遭住客差评投诉',
+      labelI18n: { zh: '定价过高遭住客差评投诉', en: 'Overpricing sparked guest complaints' },
+      delta: gougePenalty,
+    });
   } else if (
     effectiveAdr <= marketFairPrice * 1.06 &&
-    roomsSold >= 16 &&
-    (state.ownedUpgrades.length >= 2 || (state.renovationLevel ?? 0) >= 1)
+    roomsSold >= Math.round(totalRooms * 0.5) &&
+    (state.ownedUpgrades.length >= 2 || renoLv >= 1)
   ) {
-    ratingBreakdown.push({ label: '价格公道且装修舒适获好评', delta: 0.04 });
+    ratingBreakdown.push({
+      label: '价格公道且装修舒适获好评',
+      labelI18n: { zh: '价格公道且装修舒适获好评', en: 'Fair rate & cozy rooms earned praise' },
+      delta: 0.04,
+    });
   }
 
   if (groupSold > 0 && !upg.immuneNoise) {
-    ratingBreakdown.push({ label: '团队客人夜间略喧哗影响评分', delta: -0.04 });
+    ratingBreakdown.push({
+      label: '团队客人夜间略喧哗影响评分',
+      labelI18n: { zh: '团队客人夜间略喧哗影响评分', en: 'Tour group chatter disturbed neighbors' },
+      delta: -0.04,
+    });
   }
 
   if (staffMode === 'lean' && occ >= 0.72) {
-    ratingBreakdown.push({ label: '精简班次满房保洁忙不过来', delta: -0.08 });
+    ratingBreakdown.push({
+      label: '精简班次满房保洁忙不过来',
+      labelI18n: { zh: '精简班次满房保洁忙不过来', en: 'Lean housekeeping overloaded at high occ' },
+      delta: -0.08,
+    });
   } else if (staffMode === 'premium' && roomsSold >= 14) {
-    ratingBreakdown.push({ label: '金牌管家细致服务获好评', delta: 0.05 });
+    ratingBreakdown.push({
+      label: '金牌管家细致服务获好评',
+      labelI18n: { zh: '金牌管家细致服务获好评', en: 'Butler concierge service wowed guests' },
+      delta: 0.05,
+    });
   }
 
   const passiveRatingGain = upg.dailyRatingBonus + exp.dailyRatingBonus;
   if (passiveRatingGain > 0) {
-    ratingBreakdown.push({ label: '高品质设施与西餐厅日常加分', delta: passiveRatingGain });
+    ratingBreakdown.push({
+      label: '高品质设施与西餐厅日常加分',
+      labelI18n: { zh: '高品质设施与西餐厅日常加分', en: 'Upgrades & bistro boosted guest stay' },
+      delta: passiveRatingGain,
+    });
   }
 
-  const renoLv = state.renovationLevel ?? 0;
-  if (renoLv === 0) {
-    if (state.ownedUpgrades.length === 0) {
-      ratingBreakdown.push({ label: '房间老旧折旧扣分（建议装修或升级）', delta: -0.04 });
-    } else if (state.ownedUpgrades.length === 1) {
-      ratingBreakdown.push({ label: '局部设施老化轻微扣分', delta: -0.02 });
-    }
+  if (nextFacilityCondition < 30) {
+    ratingBreakdown.push({
+      label: '设施严重老化扣口碑（请及时维护或重装）',
+      labelI18n: { zh: '设施严重老化扣口碑（请维护/重装）', en: 'Worn-out facilities hurt rating (maintain soon)' },
+      delta: -0.08,
+    });
+  } else if (nextFacilityCondition < 50) {
+    ratingBreakdown.push({
+      label: '设施略显陈旧轻微扣分',
+      labelI18n: { zh: '设施略显陈旧轻微扣分', en: 'Aging hardware slight rating drag' },
+      delta: -0.04,
+    });
+  } else if (renoLv === 0 && state.ownedUpgrades.length === 0) {
+    ratingBreakdown.push({
+      label: '老店基础硬件略折旧（建议升级设施）',
+      labelI18n: { zh: '基础硬件轻微折旧（建议升级）', en: 'Baseline room wear (upgrades recommended)' },
+      delta: -0.02,
+    });
   }
 
   if (eventEffects.ratingDelta !== 0) {
-    ratingBreakdown.push({ label: '突发事件口碑变化', delta: eventEffects.ratingDelta });
+    ratingBreakdown.push({
+      label: '突发事件口碑变化',
+      labelI18n: { zh: '突发事件口碑变化', en: 'Event reputation impact' },
+      delta: eventEffects.ratingDelta,
+    });
   }
 
   let rawRatingDelta = ratingBreakdown.reduce((acc, item) => acc + item.delta, 0);
-  if (rawRatingDelta > 0 && safeRating >= 4.2) {
-    rawRatingDelta = Math.round(rawRatingDelta * 0.35 * 100) / 100;
-  } else if (rawRatingDelta > 0 && safeRating >= 3.9) {
-    rawRatingDelta = Math.round(rawRatingDelta * 0.6 * 100) / 100;
+  if (rawRatingDelta > 0 && safeRating >= 4.25) {
+    rawRatingDelta = Math.round(rawRatingDelta * 0.4 * 100) / 100;
+  } else if (rawRatingDelta > 0 && safeRating >= 3.95) {
+    rawRatingDelta = Math.round(rawRatingDelta * 0.65 * 100) / 100;
   }
   const otaShare = roomsSold > 0 ? otaSold / roomsSold : 0;
   if (rawRatingDelta < 0 && otaShare >= 0.7 && eventEffects.ratingDelta <= 0) {
-    const amplifiedExtra = Math.round(rawRatingDelta * 0.25 * 100) / 100;
+    const amplifiedExtra = Math.round(rawRatingDelta * 0.22 * 100) / 100;
     if (amplifiedExtra < 0) {
-      ratingBreakdown.push({ label: '过度依赖平台放大差评影响', delta: amplifiedExtra });
+      ratingBreakdown.push({
+        label: '高占比平台订单放大差评扩散',
+        labelI18n: { zh: '高占比平台订单放大差评扩散', en: 'Heavy OTA share amplified review penalty' },
+        delta: amplifiedExtra,
+      });
       rawRatingDelta += amplifiedExtra;
     }
   }
@@ -589,48 +845,68 @@ export function simulateDaySettlement(
   const nextRating = roundRating(safeRating + rawRatingDelta);
   const actualRatingDelta = Math.round((nextRating - safeRating) * 100) / 100;
 
+  const nextOtaScore = roundRating(
+    safeOtaScore + eventEffects.otaScoreDelta + actualRatingDelta * 0.45,
+  );
+  const nextOtaRelation = clamp(Math.round(safeOtaRel + eventEffects.otaRelationDelta), 0, 100);
+
   let memberPoolDelta = eventEffects.memberPoolDelta;
+  const convertibleSold = otaSold + walkinSold;
   const staffConvBonus = staffMode === 'premium' && roomsSold >= 14 ? 0.06 : 0;
-  if (otaSold > 0 && (nextRating >= 3.7 || staffConvBonus > 0)) {
+  if (convertibleSold > 0 && (nextRating >= 3.5 || staffConvBonus > 0)) {
     const basePart =
-      nextRating >= 3.7
-        ? 0.035 +
-          (nextRating - 3.7) * 0.02 +
+      nextRating >= 3.5
+        ? 0.09 +
+          Math.max(0, nextRating - 3.5) * 0.06 +
           upg.memberConversionBonus +
           exp.memberConvBonus +
           buff.conversionRateBonus
         : 0;
-    memberPoolDelta += otaSold * (basePart + staffConvBonus);
+    memberPoolDelta +=
+      convertibleSold * (basePart + staffConvBonus) * persona.memberConversionMultiplier;
   }
-  if (nextRating < 3.0) {
-    memberPoolDelta -= 0.6;
+  if (nextRating < 2.9) {
+    memberPoolDelta -= 1.5;
   }
   const nextMemberPool =
-    Math.round(clamp(safeMemberPool + memberPoolDelta, 1.0, maxMemberPool) * 10) / 10;
+    Math.round(clamp(safeMemberPool + memberPoolDelta, 1, maxMemberPool) * 10) / 10;
   const actualMemberDelta = Math.round((nextMemberPool - safeMemberPool) * 10) / 10;
 
   let coachingTip: string | undefined;
+  let coachingTipI18n: { zh: string; en: string } | undefined;
   if (memberTurnedAway >= 2 && otaSold >= 4) {
     const potentialSaved = Math.round(
       Math.min(memberTurnedAway, otaSold) * effectiveAdr * effectiveCommRate,
     );
-    coachingTip = `今天有 ${memberTurnedAway} 位免抽成回头客因满房没住上！下次少给平台留点房，就能多省约 ¥${potentialSaved} 抽成。`;
-  } else if (
-    groupSold > 0 &&
-    effectiveAdr > (groupOffer?.pricePerRoom ?? 0) * 1.45 &&
-    roomsSold >= totalRooms - 2
-  ) {
-    coachingTip = `今天客流很旺，7折团单占用了 ${groupSold} 间高价房，少赚了不少散客钱。`;
+    coachingTip = `今天有 ${memberTurnedAway} 位免佣会员因满房没住上！下回少给 OTA 放房，可多省约 ¥${potentialSaved} 佣金。`;
+    coachingTipI18n = {
+      zh: coachingTip,
+      en: `${memberTurnedAway} commission-free members were turned away! Cap OTA quota next time to save ~¥${potentialSaved}.`,
+    };
+  } else if (nextFacilityCondition < 42) {
+    coachingTip = `门店设施新旧度已降至 ${Math.round(nextFacilityCondition)}%，再往下会持续掉口碑，记得做工程维护或翻新！`;
+    coachingTipI18n = {
+      zh: coachingTip,
+      en: `Facility condition dropped to ${Math.round(nextFacilityCondition)}%. Run maintenance or renovate before reviews suffer!`,
+    };
   } else if (staffMode === 'lean' && occ >= 0.72) {
-    coachingTip = `今天入住率达 ${Math.round(occ * 100)}%，精简班次保洁忙不过来扣了口碑；人多时切回「标准」或「管家」更划算！`;
+    coachingTip = `今日入住率达 ${Math.round(occ * 100)}%，精简班次保洁超负荷扣了口碑；旺季切回「标准」或「管家」更划算！`;
+    coachingTipI18n = {
+      zh: coachingTip,
+      en: `High occupancy (${Math.round(occ * 100)}%) overloaded Lean housekeeping; switch to Standard or VIP on busy days!`,
+    };
   }
 
   const audit: DailyAuditResult = {
     day: state.day,
+    quarter: state.quarter ?? 1,
+    inflationMultiplier: state.inflationMultiplier ?? 1,
     conditionId: daySchedule.conditionId,
+    weather: daySchedule.weather ?? 'sunny',
     marketFairPrice,
     adr: effectiveAdr,
     otaQuota: effectiveOtaQuota,
+    effectiveOtaCommissionRate: effectiveCommRate,
     staffMode,
     staffCostDelta,
     totalRooms,
@@ -641,6 +917,8 @@ export function simulateDaySettlement(
     otaRevenue,
     memberSold,
     memberRevenue,
+    walkinSold,
+    walkinRevenue,
     roomsSold,
     occ,
     revenue,
@@ -652,6 +930,8 @@ export function simulateDaySettlement(
     fc,
     operatingProfit,
     eventCashDelta: eventEffects.eventCashDelta,
+    receivableCollectedAmount,
+    deferredBillPaidAmount,
     loanRepaidAmount,
     netCashChange,
     endingCash: nextCash,
@@ -659,12 +939,16 @@ export function simulateDaySettlement(
     ratingBefore: state.rating,
     ratingAfter: nextRating,
     ratingDelta: actualRatingDelta,
+    otaScoreAfter: nextOtaScore,
+    facilityConditionBefore: facilityBefore,
+    facilityConditionAfter: nextFacilityCondition,
     ratingBreakdown,
     memberPoolBefore: state.memberPool,
     memberPoolAfter: nextMemberPool,
     memberPoolDelta: actualMemberDelta,
     memberTurnedAway,
     coachingTip,
+    coachingTipI18n,
     eventResolution,
   };
 
@@ -672,6 +956,9 @@ export function simulateDaySettlement(
     audit,
     nextFairPrice,
     nextRating,
+    nextOtaScore,
+    nextOtaRelation,
+    nextFacilityCondition,
     nextMemberPool,
     nextCash,
   };

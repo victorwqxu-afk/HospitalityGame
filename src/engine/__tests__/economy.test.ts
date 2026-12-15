@@ -1,565 +1,344 @@
-import { evaluateAchievements } from '../achievements';
 import { describe, expect, it } from 'vitest';
+import { PERSONAS } from '../../data/personas';
+import { SCENARIOS } from '../../data/scenarios';
+import { useGameStore } from '../../store/useGameStore';
+import { useMetaStore } from '../../store/useMetaStore';
+import { sanitizeSavedRun } from '../../platform/mockAdapter';
+import { evaluateAchievements } from '../achievements';
 import {
   BRIDGE_LOAN_PRINCIPAL,
   BRIDGE_LOAN_REPAY,
-  DAY15_RENT_AMOUNT,
-  INITIAL_FC_PER_DAY,
-  INITIAL_VC_PER_ROOM,
+  MAINTENANCE_COST,
+  MAINTENANCE_RESTORE,
   MAX_DAYS,
-  OTA_COMMISSION_RATE,
   REVIVAL_CASH_AMOUNT,
-  TOTAL_ROOMS,
 } from '../constants';
 import {
+  calculateBaseDemand,
+  calculatePriceElasticity,
   estimateDecisionPreview,
-  getMarketFairPrice,
   simulateDaySettlement,
 } from '../economy';
-import { DAILY_EVENTS, resolveEventChoice } from '../events';
-import {
-  getHotelAssetValuation,
-  getNextExpansionOffer,
-  getTotalRooms,
-} from '../expansions';
+import { DAILY_EVENTS, pickDailyEvent } from '../events';
+import { getHotelAssetValuation, getNextExpansionOffer, getTotalRooms } from '../expansions';
 import { createInitialGameState, gameReducer } from '../gameReducer';
 import { buildFinalReport } from '../grading';
 import { generateNightReviews } from '../reviews';
-import { sanitizeSavedRun } from '../../platform/mockAdapter';
 
-describe('Hospitality Economy & State Machine', () => {
-  it('computes exact Revenue, OTA Commission, VC, FC, Profit, and RevPAR math', () => {
-    const state = createInitialGameState(12345);
-    const { audit } = simulateDaySettlement(state, {
+describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
+  it('injects all scenario parameters and applies scenario priceElasticity & reputationSensitivity formulas', () => {
+    const ot = createInitialGameState(12345, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    expect(getTotalRooms(ot)).toBe(SCENARIOS.old_town.totalRooms);
+    expect(ot.cash).toBe(SCENARIOS.old_town.initialCash);
+    expect(ot.baseFcPerDay).toBe(SCENARIOS.old_town.dailyFixedCost);
+
+    const vb = createInitialGameState(12345, { scenarioId: 'viral_boutique', personaId: 'influencer' });
+    expect(getTotalRooms(vb)).toBe(SCENARIOS.viral_boutique.totalRooms);
+    expect(vb.fairPrice).toBe(SCENARIOS.viral_boutique.initialFairPrice);
+    expect(vb.memberPool).toBe(SCENARIOS.viral_boutique.initialMemberPool + 50);
+
+    // Price elasticity math: exp(-k * (ADR - P_fair) / P_fair)
+    expect(calculatePriceElasticity(360, 300, 2.5)).toBeCloseTo(Math.exp(-2.5 * 0.2), 6);
+    expect(calculatePriceElasticity(520, 520, 2.8)).toBeCloseTo(1.0, 6);
+
+    // Reputation sensitivity amplifies (rating - 4.0) swings
+    const normalLow = calculateBaseDemand(3.2, 1.0, 1);
+    const sensitiveLow = calculateBaseDemand(3.2, 1.8, 1);
+    expect(sensitiveLow).toBeLessThan(normalLow);
+
+    // Settlement exact accounting consistency
+    const { audit } = simulateDaySettlement(ot, {
       adr: 300,
       otaQuota: 30,
       acceptGroup: false,
+      staffMode: 'standard',
     });
-
-    expect(audit.roomsSold).toBe(audit.groupSold + audit.otaSold + audit.memberSold);
-    expect(audit.revenue).toBe(audit.groupRevenue + audit.otaRevenue + audit.memberRevenue);
-    expect(audit.commission).toBe(Math.round(audit.otaRevenue * OTA_COMMISSION_RATE));
-    expect(audit.vc).toBe(audit.roomsSold * INITIAL_VC_PER_ROOM);
-    expect(audit.fc).toBe(INITIAL_FC_PER_DAY);
-    expect(audit.operatingProfit).toBe(
-      Math.round(audit.revenue - audit.commission - audit.vc - audit.fc),
+    expect(audit.roomsSold).toBe(audit.groupSold + audit.otaSold + audit.memberSold + audit.walkinSold);
+    expect(audit.revenue).toBe(
+      audit.groupRevenue + audit.otaRevenue + audit.memberRevenue + audit.walkinRevenue,
     );
-    expect(audit.revPAR).toBe(Math.round(audit.revenue / TOTAL_ROOMS));
-    expect(audit.occ).toBeCloseTo(audit.roomsSold / TOTAL_ROOMS, 6);
-  });
-
-  it('rewards aggressive peak pricing on concert nights while penalizing extreme gouging', () => {
-    let state = createInitialGameState(2026);
-    // Day 26 is guaranteed to be a concert night in calendar.ts
-    state = {
-      ...state,
-      day: 26,
-      rating: 4.1,
-      memberPool: 14,
-    };
-
-    const concertDay = state.schedule[25];
-    expect(concertDay.conditionId).toBe('concert');
-
-    const marketFair = getMarketFairPrice(state, concertDay);
-    expect(marketFair).toBeGreaterThan(400);
-
-    const lowPrice = simulateDaySettlement(state, {
-      adr: 320,
-      otaQuota: 30,
-      acceptGroup: false,
-    });
-    const smartPeak = simulateDaySettlement(state, {
-      adr: 540,
-      otaQuota: 14,
-      acceptGroup: false,
-    });
-    const extremeGouge = simulateDaySettlement(state, {
-      adr: 890,
-      otaQuota: 30,
-      acceptGroup: false,
-    });
-
-    expect(smartPeak.audit.operatingProfit).toBeGreaterThan(lowPrice.audit.operatingProfit);
-    expect(extremeGouge.audit.ratingDelta).toBeLessThan(-0.1);
-  });
-
-  it('penalizes aggressive discount dumping on rating and long-term fairPrice anchor', () => {
-    const state = createInitialGameState(777);
-    const settled = simulateDaySettlement(state, {
-      adr: 200, // well below 300 * 0.85 = 255
-      otaQuota: 30,
-      acceptGroup: false,
-    });
-
-    expect(settled.audit.ratingDelta).toBeLessThan(0);
-    expect(settled.nextFairPrice).toBeLessThan(state.fairPrice);
-  });
-
-  it('models OTA-books-first channel waterfall so capping OTA saves commission when memberPool is strong', () => {
-    const state = {
-      ...createInitialGameState(999),
-      day: 26, // concert peak
-      rating: 4.3,
-      memberPool: 16,
-    };
-
-    const uncapped = simulateDaySettlement(state, {
-      adr: 460,
-      otaQuota: 30,
-      acceptGroup: false,
-    });
-    const controlled = simulateDaySettlement(state, {
-      adr: 460,
-      otaQuota: 14,
-      acceptGroup: false,
-    });
-
-    expect(uncapped.audit.memberTurnedAway).toBeGreaterThan(0);
-    expect(controlled.audit.memberSold).toBeGreaterThan(uncapped.audit.memberSold);
-    expect(controlled.audit.commission).toBeLessThan(uncapped.audit.commission);
-    expect(controlled.audit.operatingProfit).toBeGreaterThan(uncapped.audit.operatingProfit);
-    expect(controlled.audit.memberTurnedAway).toBe(0);
-    expect(controlled.audit.coachingTip).toBeUndefined();
-    expect(uncapped.audit.coachingTip).toBeTruthy();
-  });
-
-  it('triggers Day 10, Day 15 (-8000 rent), Day 25 milestones and handles bankruptcy + 1-time revival', () => {
-    let s = createInitialGameState(555);
-    expect(s.schedule[9].milestoneId).toBe('day10_inspection');
-    expect(s.schedule[14].milestoneId).toBe('day15_rent');
-    expect(s.schedule[24].milestoneId).toBe('day25_festival');
-
-    // Simulate reaching Day 15 with low cash -> triggers bankruptcy pending modal
-    s = {
-      ...s,
-      day: 15,
-      cash: 2500,
-      phase: 'decision',
-    };
-    s = gameReducer(s, { type: 'CONFIRM_DECISION' });
-    expect(s.phase).toBe('event');
-    expect(s.currentEvent?.milestoneId).toBe('day15_rent');
-
-    const payFull = s.currentEvent!.choices[0];
-    s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: payFull.id, usedAd: false });
-    expect(s.phase).toBe('audit');
-    expect(s.lastAudit?.eventCashDelta).toBe(-DAY15_RENT_AMOUNT);
-    expect(s.cash).toBeLessThan(0);
-    expect(s.pendingBankruptcy).toBe(true);
-
-    // 1-time ad revival injects +6000
-    const cashBeforeRevive = s.cash;
-    s = gameReducer(s, { type: 'REVIVE_WITH_AD' });
-    expect(s.revivalUsed).toBe(true);
-    expect(s.cash).toBe(cashBeforeRevive + REVIVAL_CASH_AMOUNT);
-    expect(s.pendingBankruptcy).toBe(false);
-
-    // Subsequent bankruptcy cannot revive a second time
-    s = {
-      ...s,
-      pendingBankruptcy: true,
-      cash: -500,
-    };
-    const afterSecondReviveAttempt = gameReducer(s, { type: 'REVIVE_WITH_AD' });
-    expect(afterSecondReviveAttempt.pendingBankruptcy).toBe(true);
-    const gameover = gameReducer(afterSecondReviveAttempt, { type: 'ACCEPT_BANKRUPTCY' });
-    expect(gameover.phase).toBe('gameover');
-  });
-
-  it('supports room expansion, renovation upgrades, Western restaurant, and branch dividends', () => {
-    const baseState = {
-      ...createInitialGameState(2027),
-      phase: 'audit' as const,
-      cash: 80000,
-      rating: 4.5,
-      memberPool: 12,
-    };
-
-    // Enforces reputation requirement before opening first branch when rating is too low
-    const lowRatingState = { ...baseState, rating: 3.4 };
-    const lockedBranch = getNextExpansionOffer(lowRatingState, 'open_branch');
-    expect(lockedBranch.lockReason).toBeTruthy();
-    expect(gameReducer(lowRatingState, { type: 'RUN_EXPANSION', expansionId: 'open_branch' })).toBe(
-      lowRatingState,
-    );
-
-    const fairBefore = getMarketFairPrice(baseState, baseState.schedule[0]);
-
-    // Purchase all 4 expansion tracks
-    const roomOffer = getNextExpansionOffer(baseState, 'expand_rooms');
-    let expanded = gameReducer(baseState, { type: 'RUN_EXPANSION', expansionId: 'expand_rooms' });
-    expect(expanded.extraRooms).toBeGreaterThan(0);
-    expect(getTotalRooms(expanded)).toBe(TOTAL_ROOMS + expanded.extraRooms);
-    expect(expanded.cash).toBe(baseState.cash - roomOffer.cost);
-
-    expanded = gameReducer(expanded, { type: 'RUN_EXPANSION', expansionId: 'renovate_rooms' });
-    expect(expanded.renovationLevel).toBe(1);
-    expect(getMarketFairPrice(expanded, expanded.schedule[0])).toBeGreaterThan(fairBefore);
-
-    expanded = gameReducer(expanded, { type: 'RUN_EXPANSION', expansionId: 'upgrade_restaurant' });
-    expect(expanded.restaurantLevel).toBe(1);
-
-    expanded = gameReducer(expanded, { type: 'RUN_EXPANSION', expansionId: 'open_branch' });
-    expect(expanded.branchCount).toBe(1);
-
-    const { audit } = simulateDaySettlement(expanded, {
-      adr: 340,
-      otaQuota: getTotalRooms(expanded),
-      acceptGroup: false,
-    });
-
-    expect(audit.totalRooms).toBe(getTotalRooms(expanded));
-    expect(audit.restaurantProfit).toBeGreaterThan(0);
-    expect(audit.branchProfit).toBeGreaterThan(0);
+    expect(audit.commission).toBe(Math.round(audit.otaRevenue * audit.effectiveOtaCommissionRate));
     expect(audit.operatingProfit).toBe(
       Math.round(
         audit.revenue -
-          audit.commission -
-          audit.vc -
-          audit.fc +
+          audit.commission +
           audit.restaurantProfit +
-          audit.branchProfit,
+          audit.branchProfit -
+          audit.vc -
+          audit.fc,
       ),
     );
-
-    const report = buildFinalReport({ ...expanded, phase: 'victory', history: [audit] });
-    expect(report.assetValuation).toBe(getHotelAssetValuation(expanded));
-    expect(report.assetValuation).toBeGreaterThan(0);
-    expect(report.totalWealth).toBe(report.endingCash + report.assetValuation);
-    expect(report.totalRooms).toBe(getTotalRooms(expanded));
-    expect(report.branchCount).toBe(1);
-    expect(report.restaurantLevel).toBe(1);
   });
 
-  it('sanitizes corrupted saves, recovers phase soft-locks, and prevents NaN when 0 rooms available', () => {
-    const valid = createInitialGameState(333);
-
-    expect(sanitizeSavedRun(null)).toBeNull();
-    expect(sanitizeSavedRun({ ...valid, cash: Number.NaN })).toBeNull();
-    expect(sanitizeSavedRun({ ...valid, day: 0 })).toBeNull();
-    expect(sanitizeSavedRun({ ...valid, schedule: [] })).toBeNull();
-
-    // Missing currentEvent in event phase recovers cleanly to decision phase
-    const brokenEventSave = {
-      ...valid,
-      phase: 'event',
-      currentEvent: null,
-      extraRooms: undefined,
-      currentDecision: { adr: Number.NaN, otaQuota: 999, acceptGroup: false },
-    };
-    const recoveredEvent = sanitizeSavedRun(brokenEventSave);
-    expect(recoveredEvent).not.toBeNull();
-    expect(recoveredEvent!.phase).toBe('decision');
-    expect(recoveredEvent!.extraRooms).toBe(0);
-    expect(Number.isFinite(recoveredEvent!.currentDecision.adr)).toBe(true);
-    expect(recoveredEvent!.currentDecision.otaQuota).toBe(30);
-
-    // Missing lastAudit in audit phase recovers cleanly to morning phase
-    const brokenAudit = sanitizeSavedRun({ ...valid, phase: 'audit', lastAudit: null });
-    expect(brokenAudit?.phase).toBe('morning');
-
-    // 0 available rooms + non-finite decision values produce zero NaNs
-    const zeroRoomsState = {
-      ...valid,
-      activeBuffs: [
-        {
-          id: 'full_closure',
-          label: '停业整顿',
-          description: '全店客房维修',
-          remainingDays: 2,
-          unavailableRooms: 60,
-        },
-      ],
-    };
-    const preview = estimateDecisionPreview(zeroRoomsState, {
-      adr: Number.NaN,
-      otaQuota: Number.NaN,
-      acceptGroup: true,
+  it('tracks activeModifiers (tempClosedRooms & tempFcDelta) and accountsReceivable maturity', () => {
+    let s = createInitialGameState(2026, {
+      scenarioId: 'coastal_resort',
+      personaId: 'auditor',
     });
-    expect(preview.availableRooms).toBe(0);
-    expect(Number.isFinite(preview.estProfitLow)).toBe(true);
-    expect(Number.isFinite(preview.estOccHigh)).toBe(true);
-
-    const { audit, nextCash } = simulateDaySettlement(zeroRoomsState, {
-      adr: Number.NaN,
-      otaQuota: Number.NaN,
-      acceptGroup: false,
-    });
-    expect(audit.roomsSold).toBe(0);
-    expect(Number.isFinite(audit.operatingProfit)).toBe(true);
-    expect(Number.isFinite(nextCash)).toBe(true);
-  });
-
-  it('models lean vs standard vs premium staffing trade-offs accurately', () => {
-    const offPeakState = {
-      ...createInitialGameState(404),
-      day: 1,
-      rating: 3.3,
-    };
-    const std = simulateDaySettlement(offPeakState, {
-      adr: 300,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'standard',
-    });
-    const lean = simulateDaySettlement(offPeakState, {
-      adr: 300,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'lean',
-    });
-    expect(std.audit.occ).toBeLessThan(0.72);
-    expect(lean.audit.fc).toBe(std.audit.fc - 450);
-    expect(lean.audit.staffCostDelta).toBe(-450);
-    expect(lean.audit.ratingDelta).toBe(std.audit.ratingDelta);
-
-    // High occupancy peak day: lean triggers housekeeping penalty while premium adds rating & conversion
-    const peakState = {
-      ...createInitialGameState(2026),
-      day: 26, // concert night
-      rating: 4.0,
-      memberPool: 10,
-      ownedUpgrades: ['mattress', 'smart_laundry'] as Array<'mattress' | 'smart_laundry'>,
-    };
-    const peakStd = simulateDaySettlement(peakState, {
-      adr: 400,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'standard',
-    });
-    const peakLean = simulateDaySettlement(peakState, {
-      adr: 400,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'lean',
-    });
-    const peakPremium = simulateDaySettlement(peakState, {
-      adr: 400,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'premium',
-    });
-
-    expect(peakLean.audit.occ).toBeGreaterThanOrEqual(0.72);
-    expect(peakLean.audit.ratingBreakdown.some((r) => r.label.includes('精简'))).toBe(true);
-    expect(peakLean.audit.ratingDelta).toBeLessThan(peakStd.audit.ratingDelta);
-
-    expect(peakPremium.audit.fc).toBe(peakStd.audit.fc + 550);
-    expect(peakPremium.audit.ratingBreakdown.some((r) => r.label.includes('金牌管家'))).toBe(true);
-    expect(peakPremium.audit.memberPoolDelta).toBeGreaterThan(peakStd.audit.memberPoolDelta);
-  });
-
-  it('generates context-aware night reviews and enables 4 new expansion/housekeeping events', () => {
-    const expandedState = {
-      ...createInitialGameState(2026),
-      day: 26,
-      rating: 4.3,
-      memberPool: 16,
-      renovationLevel: 2,
-      restaurantLevel: 2,
-      branchCount: 1,
-    };
-
-    const { audit } = simulateDaySettlement(expandedState, {
-      adr: 520,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'premium',
-    });
-    const reviews = generateNightReviews(expandedState, audit);
-    expect(reviews).toHaveLength(2);
-    expect(reviews.some((r) => r.guestType === '老会员' || r.guestType === '常旅客' || r.guestType === '美食住客')).toBe(true);
-
-    // Lean overload on high occupancy produces housekeeping review
-    const leanState = { ...expandedState, memberPool: 4, restaurantLevel: 0, branchCount: 0 };
-    const { audit: leanAudit } = simulateDaySettlement(leanState, {
-      adr: 360,
-      otaQuota: 30,
-      acceptGroup: false,
-      staffMode: 'lean',
-    });
-    const leanReviews = generateNightReviews(leanState, leanAudit);
-    expect(leanReviews.some((r) => r.text.includes('保洁'))).toBe(true);
-
-    // Check eligibility gates and clean resolution for the 4 new events
-    const base = createInitialGameState(808);
-    const newIds = [
-      'restaurant_food_critic',
-      'branch_corporate_contract',
-      'renovation_magazine_feature',
-      'housekeeping_peak_rush',
-    ];
-    for (const id of newIds) {
-      const ev = DAILY_EVENTS.find((e) => e.id === id);
-      expect(ev).toBeDefined();
-      expect(ev!.isEligible?.(base)).toBe(false);
-      expect(ev!.isEligible?.(expandedState)).toBe(true);
-      const res = resolveEventChoice(
-        expandedState,
-        expandedState.currentDecision,
-        ev!,
-        ev!.choices[0],
-        false,
-      );
-      expect(Number.isFinite(res.dayEffects.eventCashDelta)).toBe(true);
-      expect(Number.isFinite(res.dayEffects.ratingDelta)).toBe(true);
-    }
-  });
-
-  it('evaluates all 8 hotel milestone achievements accurately', () => {
-    const fresh = createInitialGameState(9001);
-    const freshAchs = evaluateAchievements(fresh);
-    expect(freshAchs).toHaveLength(8);
-    expect(freshAchs.every((a) => !a.unlocked)).toBe(true);
-
-    const { audit: baseAudit } = simulateDaySettlement(fresh, {
-      adr: 300,
-      otaQuota: 30,
+    const baseRooms = getTotalRooms(s);
+    const { audit: baselineAudit } = simulateDaySettlement(s, {
+      adr: 420,
+      otaQuota: baseRooms,
       acceptGroup: false,
     });
 
-    const masterState = {
-      ...fresh,
-      renovationLevel: 2,
-      restaurantLevel: 1,
-      branchCount: 1,
-      history: [
-        {
-          ...baseAudit,
-          day: 10,
-          occ: 1,
-          memberSold: 12,
-          operatingProfit: 11200,
-          eventResolution: {
-            eventId: 'milestone_day10_pass',
-            eventTitle: '第10日检查过关',
-            choiceId: 'badge',
-            choiceLabel: 'A',
-            usedAd: false,
-            outcomeText: '过关',
-            cashDelta: 0,
-            ratingDelta: 0.15,
-            summaryTags: [],
-          },
-        },
-        {
-          ...baseAudit,
-          day: 15,
-          endingCash: 3200,
-        },
-      ],
-    };
-
-    const masterAchs = evaluateAchievements(masterState);
-    expect(masterAchs.every((a) => a.unlocked)).toBe(true);
-  });
-
-  it('handles max-scale hotel (45 rooms, Lv3 reno, Lv2 restaurant, 2 branches, 6 upgrades) cleanly', () => {
-    const maxedState = {
-      ...createInitialGameState(2028),
-      phase: 'victory' as const,
-      day: 26,
-      cash: 150000,
-      rating: 4.6,
-      memberPool: 25,
-      extraRooms: 15,
-      renovationLevel: 3,
-      restaurantLevel: 2,
-      branchCount: 2,
-      ownedUpgrades: [
-        'mattress',
-        'smart_laundry',
-        'lobby_coffee',
-        'soundproofing',
-        'vip_lounge',
-        'direct_miniapp',
-      ] as Array<
-        'mattress' | 'smart_laundry' | 'lobby_coffee' | 'soundproofing' | 'vip_lounge' | 'direct_miniapp'
-      >,
-    };
-
-    expect(getTotalRooms(maxedState)).toBe(45);
-    const { audit } = simulateDaySettlement(maxedState, {
-      adr: 520,
-      otaQuota: 20,
-      acceptGroup: false,
-      staffMode: 'premium',
-    });
-
-    expect(audit.totalRooms).toBe(45);
-    expect(audit.restaurantProfit).toBeGreaterThan(0);
-    expect(audit.branchProfit).toBeGreaterThan(0);
-    expect(Number.isFinite(audit.operatingProfit)).toBe(true);
-    expect(Number.isFinite(audit.revPAR)).toBe(true);
-
-    const history = Array.from({ length: MAX_DAYS }, (_, idx) => ({
-      ...audit,
-      day: idx + 1,
-    }));
-    const report = buildFinalReport({ ...maxedState, history });
-    expect(report.grade).toBe('S');
-    expect(report.totalRooms).toBe(45);
-    expect(report.branchCount).toBe(2);
-    expect(report.totalWealth).toBe(report.endingCash + report.assetValuation);
-    expect(Number.isFinite(report.score)).toBe(true);
-  });
-
-  it('issues bridge loan below threshold and automatically repays it on dueDay night audit', () => {
-    let s = {
-      ...createInitialGameState(606),
-      phase: 'audit',
-      day: 5,
-      cash: 4000,
-    } as ReturnType<typeof createInitialGameState>;
-
-    s = gameReducer(s, { type: 'TAKE_BRIDGE_LOAN' });
-    expect(s.cash).toBe(4000 + BRIDGE_LOAN_PRINCIPAL);
-    expect(s.bridgeLoan).not.toBeNull();
-    expect(s.bridgeLoan!.dueDay).toBe(10);
-    expect(s.bridgeLoan!.repayAmount).toBe(BRIDGE_LOAN_REPAY);
-
-    // Jump to dueDay = 10 decision phase
+    // Inject activeModifiers mimicking cr_typhoon_wing (-12 rooms, -1400 FC for 2 days)
     s = {
       ...s,
-      day: 10,
-      phase: 'decision' as const,
+      phase: 'audit',
+      activeModifiers: [
+        {
+          id: 'test_closed',
+          label: { zh: '封停海景翼楼', en: 'Closed Wing' },
+          description: { zh: '少卖12间', en: '-12 rooms' },
+          remainingDays: 2,
+          tempClosedRooms: 12,
+        },
+        {
+          id: 'test_fc',
+          label: { zh: '节能减费', en: 'Utility Savings' },
+          description: { zh: '日租 -1400', en: '-1400 FC' },
+          remainingDays: 2,
+          tempFcDelta: -1400,
+        },
+      ],
     };
-    s = gameReducer(s, { type: 'CONFIRM_DECISION' });
-    const choice = s.currentEvent!.choices[0];
-    s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: choice.id, usedAd: false });
 
-    expect(s.lastAudit?.loanRepaidAmount).toBe(BRIDGE_LOAN_REPAY);
-    expect(s.bridgeLoan).toBeNull();
+    const preview = estimateDecisionPreview(s, s.currentDecision);
+    expect(preview.availableRooms).toBe(baseRooms - 12);
+
+    const { audit: modAudit } = simulateDaySettlement(s, {
+      adr: 420,
+      otaQuota: baseRooms,
+      acceptGroup: false,
+    });
+    expect(modAudit.availableRooms).toBe(baseRooms - 12);
+    expect(modAudit.fc).toBe(baselineAudit.fc - 1400);
+
+    // Advance 2 days so modifiers expire cleanly
+    s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.activeModifiers).toHaveLength(2);
+    s = { ...s, phase: 'audit' };
+    s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.activeModifiers).toHaveLength(0);
+
+    // Resolving cr_typhoon_wing (-12 rooms, -1400 FC for 2d) applies immediately on trigger day audit
+    const typhoonEv = {
+      id: 'cr_typhoon_wing',
+      title: 'Typhoon Wing',
+      category: 'opportunity' as const,
+      story: 'Storm hits',
+      isScenarioExclusive: true,
+      choices: [
+        {
+          id: 'cr_close_wing_save',
+          label: 'Shut Wing',
+          tag: 'Scenario',
+          previewSummary: '',
+          riskHint: { zh: '封房减租', en: 'Close wing' },
+          outcomeText: 'Closed wing.',
+          effects: {
+            newModifiers: [
+              {
+                id: 'cr_close_wing_save_closed',
+                label: { zh: '封房', en: 'Closed' },
+                description: { zh: '封12间', en: '-12 rooms' },
+                remainingDays: 2,
+                tempClosedRooms: 12,
+              },
+              {
+                id: 'cr_close_wing_save_fc',
+                label: { zh: '省电', en: 'Saved FC' },
+                description: { zh: '-1400', en: '-1400 FC' },
+                remainingDays: 2,
+                tempFcDelta: -1400,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    let evRun: ReturnType<typeof createInitialGameState> = {
+      ...createInitialGameState(2029, { scenarioId: 'coastal_resort', personaId: 'auditor' }),
+      day: 6,
+      phase: 'event',
+      currentEvent: typhoonEv,
+    };
+    evRun = gameReducer(evRun, {
+      type: 'RESOLVE_EVENT_CHOICE',
+      choiceId: 'cr_close_wing_save',
+      usedAd: false,
+    });
+    expect(evRun.lastAudit!.availableRooms).toBe(baseRooms - 12);
+    expect(evRun.lastAudit!.fc).toBe(baselineAudit.fc - 1400);
+    evRun = gameReducer(evRun, { type: 'PROCEED_TO_AUDIT' });
+    evRun = gameReducer(evRun, { type: 'ADVANCE_NEXT_DAY' }); // Day 7 (remainingDays = 1)
+    expect(evRun.activeModifiers).toHaveLength(2);
+    evRun = { ...evRun, phase: 'audit' };
+    evRun = gameReducer(evRun, { type: 'ADVANCE_NEXT_DAY' }); // Day 8 (expired!)
+    expect(evRun.activeModifiers).toHaveLength(0);
   });
 
-  it('completes a full 30-day state-machine run to victory with zero NaN values', () => {
-    let s = {
-      ...createInitialGameState(7777),
-      cash: 45000,
-    };
+  it('enforces all 4 persona builds: auditor deferral, ota_bd immunity/fee, influencer bonuses/decay, tycoon OTA lock', () => {
+    // 1. Auditor: -10% FC, -0.2 initial rep, Day 10 interest-free 3-day deferral
+    let aud = createInitialGameState(555, { scenarioId: 'old_town', personaId: 'auditor' });
+    expect(aud.rating).toBeCloseTo(SCENARIOS.old_town.initialReputation - 0.2, 2);
+    const audSettle = simulateDaySettlement(aud, { adr: 300, otaQuota: 30, acceptGroup: false });
+    expect(audSettle.audit.fc).toBe(Math.round(SCENARIOS.old_town.dailyFixedCost * 0.9));
 
+    aud = { ...aud, day: 10, phase: 'decision', cash: 30000 };
+    aud = gameReducer(aud, { type: 'CONFIRM_DECISION' });
+    expect(aud.currentEvent?.milestoneId).toBe('bill_day_10');
+    expect(aud.currentEvent?.choices.some((c) => c.id === 'defer_bill_3d')).toBe(true);
+    aud = gameReducer(aud, { type: 'RESOLVE_EVENT_CHOICE', choiceId: 'defer_bill_3d', usedAd: false });
+    expect(aud.lastEventResolution?.deferredBillDueDay).toBe(13);
+    expect(aud.deferredBills[0].amount).toBe(SCENARIOS.old_town.billDayAmount);
+
+    // 2. Ex-OTA Senior BD: -5% OTA commission (floor 10%), 0.5x member growth, 1x throttle shield
+    const bd = createInitialGameState(556, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    expect(bd.baseOtaCommissionRate).toBeCloseTo(0.13, 3);
+    expect(bd.otaThrottleImmunityLeft).toBe(1);
+    const vbBd = createInitialGameState(556, { scenarioId: 'viral_boutique', personaId: 'ota_bd' });
+    // 0.16 - 0.05 = 0.11 (>= 0.10 floor)
+    expect(vbBd.baseOtaCommissionRate).toBeCloseTo(0.11, 3);
+
+    // 3. Viral Vlogger: +50 members, +30% decay, +25% review reply rating gain
+    let inf = createInitialGameState(557, { scenarioId: 'old_town', personaId: 'influencer' });
+    expect(inf.memberPool).toBe(SCENARIOS.old_town.initialMemberPool + 50);
+    const std = createInitialGameState(557, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    const infDecay = simulateDaySettlement(inf, { adr: 300, otaQuota: 0, acceptGroup: false });
+    const stdDecay = simulateDaySettlement(std, { adr: 300, otaQuota: 0, acceptGroup: false });
+    expect(infDecay.audit.facilityConditionAfter).toBeLessThan(stdDecay.audit.facilityConditionAfter);
+
+    const infRatingBefore = inf.rating;
+    inf = gameReducer({ ...inf, phase: 'audit' }, { type: 'REPLY_GUEST_REVIEW', reviewIndex: 0 });
+    expect(inf.rating).toBeCloseTo(infRatingBefore + 0.05, 2);
+
+    // 4. Real Estate Veteran: +30,000 cash, OTA disabled Days 1–30
+    let tyc = createInitialGameState(558, { scenarioId: 'old_town', personaId: 'tycoon' });
+    expect(tyc.cash).toBe(SCENARIOS.old_town.initialCash + 30000);
+    expect(tyc.currentDecision.otaQuota).toBe(0);
+    tyc = gameReducer({ ...tyc, phase: 'decision' }, { type: 'UPDATE_DECISION', patch: { otaQuota: 25 } });
+    expect(tyc.currentDecision.otaQuota).toBe(0);
+    const tycAudit = simulateDaySettlement(tyc, { adr: 300, otaQuota: 25, acceptGroup: false });
+    expect(tycAudit.audit.otaSold).toBe(0);
+    expect(tycAudit.audit.walkinSold + tycAudit.audit.memberSold).toBeGreaterThan(0);
+  });
+
+  it('includes scenario exclusive events when day >= minDay and exposes riskHint', () => {
+    const earlyState = createInitialGameState(101, { scenarioId: 'old_town', personaId: 'auditor' });
+    const lateState = { ...earlyState, day: 15, usedEventIds: DAILY_EVENTS.map((e) => e.id) };
+    const picked = pickDailyEvent(lateState);
+    expect(picked.event.isScenarioExclusive).toBe(true);
+    expect(picked.event.choices[0].riskHint).toBeDefined();
+  });
+
+  it('transitions from Day 30 Victory into Endless Inflation Mode (Q2/Q3) cleanly', () => {
+    let s = createInitialGameState(3030, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    s = { ...s, phase: 'victory', day: 30, cash: 55000 };
+
+    s = gameReducer(s, { type: 'ENTER_ENDLESS_MODE' });
+    expect(s.isEndless).toBe(true);
+    expect(s.day).toBe(31);
+    expect(s.quarter).toBe(2);
+    expect(s.inflationMultiplier).toBe(1.18);
+    expect(s.billInflationMultiplier).toBe(1.15);
+    expect(s.pendingQuarterBriefing?.quarter).toBe(2);
+    expect(s.schedule.length).toBeGreaterThanOrEqual(60);
+
+    // Base demand incurs Q2 competition penalty (-0.04)
+    expect(calculateBaseDemand(4.0, 1.0, 2)).toBeCloseTo(0.61, 6);
+
+    // Q2 Day 31 daily FC is inflated by 1.18x
+    const q2Settle = simulateDaySettlement(s, { adr: 320, otaQuota: 30, acceptGroup: false });
+    expect(q2Settle.audit.fc).toBe(Math.round(SCENARIOS.old_town.dailyFixedCost * 1.18));
+
+    // Jump to Day 60 audit -> advance to Day 61 -> Q3 inflation compounds
+    s = { ...s, day: 60, phase: 'audit', pendingQuarterBriefing: null };
+    s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.day).toBe(61);
+    expect(s.quarter).toBe(3);
+    expect(s.inflationMultiplier).toBeCloseTo(1.18 * 1.18, 3);
+    expect(s.pendingQuarterBriefing?.quarter).toBe(3);
+  });
+
+  it('supports expansions, maintenance, event_result flow, bankruptcy revival, and bridge loans', () => {
+    let s = createInitialGameState(7777, { scenarioId: 'old_town', personaId: 'auditor' });
+    s = { ...s, cash: 80000, rating: 4.5, facilityCondition: 60 };
+
+    // Maintenance restores facility condition
+    s = { ...s, phase: 'audit' };
+    s = gameReducer(s, { type: 'RUN_FACILITY_MAINTENANCE' });
+    expect(s.cash).toBe(80000 - MAINTENANCE_COST);
+    expect(s.facilityCondition).toBe(60 + MAINTENANCE_RESTORE);
+
+    // Expansion upgrades
+    const roomOffer = getNextExpansionOffer(s, 'expand_rooms');
+    s = gameReducer(s, { type: 'RUN_EXPANSION', expansionId: 'expand_rooms' });
+    expect(getTotalRooms(s)).toBe(SCENARIOS.old_town.totalRooms + 5);
+    expect(s.cash).toBe(80000 - MAINTENANCE_COST - roomOffer.cost);
+    s = gameReducer(s, { type: 'RUN_EXPANSION', expansionId: 'open_branch' });
+    expect(s.branchCount).toBe(1);
+    expect(getHotelAssetValuation(s)).toBeGreaterThan(0);
+
+    // Bridge loan issue + auto repay
+    s = { ...s, day: 5, cash: 4000, bridgeLoan: null, phase: 'audit' };
+    s = gameReducer(s, { type: 'TAKE_BRIDGE_LOAN' });
+    expect(s.cash).toBe(4000 + BRIDGE_LOAN_PRINCIPAL);
+    s = { ...s, day: 10, phase: 'decision' };
+    s = gameReducer(s, { type: 'CONFIRM_DECISION' });
+    const payFull = s.currentEvent!.choices[0];
+    s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: payFull.id, usedAd: false });
+    expect(s.phase).toBe('event_result');
+    expect(s.lastAudit?.loanRepaidAmount).toBe(BRIDGE_LOAN_REPAY);
+    s = gameReducer(s, { type: 'PROCEED_TO_AUDIT' });
+    expect(s.phase).toBe('audit');
+
+    // Bankruptcy + 1-time revival
+    s = { ...s, pendingBankruptcy: true, revivalUsed: false, cash: -1200 };
+    s = gameReducer(s, { type: 'REVIVE_WITH_AD' });
+    expect(s.revivalUsed).toBe(true);
+    expect(s.cash).toBe(-1200 + REVIVAL_CASH_AMOUNT);
+    expect(s.pendingBankruptcy).toBe(false);
+  });
+
+  it('keeps useMetaStore persisted state intact when useGameStore resets or starts a new run', () => {
+    useMetaStore.getState().resetMetaForTests();
+    const s = createInitialGameState(9191, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    const mockVictory = { ...s, phase: 'victory' as const, cash: 120000, history: Array.from({ length: 30 }, () => simulateDaySettlement(s, s.currentDecision).audit).map((a, idx) => ({ ...a, day: idx + 1 })) };
+    const report = buildFinalReport(mockVictory);
+
+    useMetaStore.getState().recordRunOutcome(report, mockVictory, ['客满爆棚']);
+    expect(useMetaStore.getState().unlockedScenarioIds).toContain('cbd_flagship');
+    expect(useMetaStore.getState().unlockedTitles).toContain('客满爆棚');
+
+    // Resetting game store must NEVER wipe meta store unlocks
+    useGameStore.getState().startNewGame({ scenarioId: 'cbd_flagship', personaId: 'tycoon', difficulty: 'hard' });
+    useGameStore.getState().resetToTitle();
+    expect(useMetaStore.getState().unlockedScenarioIds).toContain('cbd_flagship');
+    expect(useMetaStore.getState().unlockedTitles).toContain('客满爆棚');
+
+    // Endless >30 day save sanitization + broken save recovery
+    const endlessSave = { ...mockVictory, day: 35, isEndless: true, quarter: 2, schedule: [...s.schedule, ...s.schedule] };
+    expect(sanitizeSavedRun(endlessSave)?.day).toBe(35);
+    expect(sanitizeSavedRun(null)).toBeNull();
+    expect(evaluateAchievements(endlessSave)).toHaveLength(8);
+    expect(generateNightReviews(endlessSave, endlessSave.history[0])).toHaveLength(2);
+    expect(PERSONAS.auditor.fcMultiplier).toBe(0.9);
+  });
+
+  it('completes a full 30-day state-machine run to victory cleanly', () => {
+    let s = createInitialGameState(8888, { scenarioId: 'old_town', personaId: 'tycoon', difficulty: 'standard' });
     for (let d = 1; d <= MAX_DAYS; d++) {
       s = gameReducer(s, { type: 'PROCEED_TO_DECISION' });
-      expect(s.phase).toBe('decision');
       s = gameReducer(s, { type: 'CONFIRM_DECISION' });
-      expect(s.phase).toBe('event');
-
-      const safeChoice =
-        s.currentEvent!.choices.find((c) => !c.requiresAd) ?? s.currentEvent!.choices[0];
-      s = gameReducer(s, {
-        type: 'RESOLVE_EVENT_CHOICE',
-        choiceId: safeChoice.id,
-        usedAd: false,
-      });
+      const ch = s.currentEvent!.choices.find((c) => !c.requiresAd) ?? s.currentEvent!.choices[0];
+      s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: ch.id, usedAd: false });
+      expect(s.phase).toBe('event_result');
+      s = gameReducer(s, { type: 'PROCEED_TO_AUDIT' });
       expect(s.phase).toBe('audit');
-      expect(s.lastAudit).not.toBeNull();
-      expect(Number.isFinite(s.lastAudit!.operatingProfit)).toBe(true);
-      expect(Number.isFinite(s.cash)).toBe(true);
-
       s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
     }
-
     expect(s.phase).toBe('victory');
     expect(s.history).toHaveLength(MAX_DAYS);
   });

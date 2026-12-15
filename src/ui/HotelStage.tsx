@@ -1,8 +1,10 @@
-import { MARKET_CONDITIONS, MAX_DAYS } from '../engine/constants';
+import { MARKET_CONDITIONS } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
 import { getMarketFairPrice } from '../engine/economy';
 import { getTotalRooms } from '../engine/expansions';
 import type { GameState } from '../engine/types';
+import { pickText, UI_TEXT } from '../i18n';
+import { useMetaStore } from '../store/useMetaStore';
 
 export interface StagePopup {
   id: string;
@@ -51,6 +53,7 @@ export function HotelStage({
   onSkipSim,
   onInspectRoom,
 }: HotelStageProps) {
+  const lang = useMetaStore((s) => s.language);
   const schedule = state.schedule[state.day - 1];
   const condition = MARKET_CONDITIONS[schedule.conditionId];
   const audit = state.lastAudit;
@@ -68,42 +71,44 @@ export function HotelStage({
 
   let groupCount = 0;
   let otaCount = 0;
-  let memberCount = 0;
+  let directCount = 0;
   let availableRooms = preview.availableRooms;
 
   if (mode === 'audit' && audit) {
     groupCount = audit.groupSold;
     otaCount = audit.otaSold;
-    memberCount = audit.memberSold;
+    directCount = audit.memberSold + audit.walkinSold;
     availableRooms = audit.availableRooms;
   } else {
     const remAfterGroup = Math.max(0, preview.availableRooms - preview.groupRooms);
     const estOtaSold = Math.min(remAfterGroup, preview.otaCap, preview.estOtaDemand);
-    const estMemberSold = Math.min(
-      Math.max(0, remAfterGroup - estOtaSold),
-      preview.estMemberDemand,
+    const remAfterOta = Math.max(0, remAfterGroup - estOtaSold);
+    const estMemberSold = Math.min(remAfterOta, preview.estMemberDemand);
+    const estWalkinSold = Math.min(
+      Math.max(0, remAfterOta - estMemberSold),
+      preview.estWalkinDemand,
     );
     groupCount = preview.groupRooms;
     otaCount = estOtaSold;
-    memberCount = estMemberSold;
+    directCount = estMemberSold + estWalkinSold;
   }
 
-  const totalTargetLit = groupCount + otaCount + memberCount;
+  const totalTargetLit = groupCount + otaCount + directCount;
   const visibleLitCap =
     mode === 'simulating' ? Math.round(totalTargetLit * simProgress) : totalTargetLit;
 
   const unlockedDays = state.schedule.slice(
     state.day,
-    Math.min(MAX_DAYS, state.forecastUnlockedUntilDay),
+    Math.min(state.schedule.length, state.forecastUnlockedUntilDay),
   );
   const canUseRadar =
     mode === 'preview' &&
-    state.day < MAX_DAYS &&
+    state.day < state.schedule.length &&
     state.day >= state.forecastRadarCooldownUntilDay &&
     unlockedDays.length === 0;
   const radarCooldown =
     mode === 'preview' &&
-    state.day < MAX_DAYS &&
+    state.day < state.schedule.length &&
     unlockedDays.length === 0 &&
     state.day < state.forecastRadarCooldownUntilDay;
 
@@ -129,12 +134,28 @@ export function HotelStage({
     totalRooms >= 45 ? 'ultra-compact' : totalRooms >= 35 ? 'compact' : '';
 
   const renoClass = renoLv >= 3 ? 'reno-lv3' : renoLv === 2 ? 'reno-lv2' : renoLv === 1 ? 'reno-lv1' : '';
-  const renoTag = renoLv >= 3 ? '♛地标' : renoLv === 2 ? '★精品' : renoLv === 1 ? '✦轻奢' : '';
+  const renoTag =
+    renoLv >= 3
+      ? lang === 'en'
+        ? '♛Landmark'
+        : '♛地标'
+      : renoLv === 2
+        ? lang === 'en'
+          ? '★Boutique'
+          : '★精品'
+        : renoLv === 1
+          ? lang === 'en'
+            ? '✦Refresh'
+            : '✦轻奢'
+          : '';
+
+  const weatherLabel = pickText(UI_TEXT.weatherLabels[schedule.weather ?? 'sunny'], lang);
+  const condName = condition.nameI18n ? pickText(condition.nameI18n, lang) : condition.name;
 
   return (
     <section
       className={`hotel-stage cond-${schedule.conditionId} mode-${mode}`}
-      aria-label="精品酒店实时经营场景"
+      aria-label={lang === 'en' ? 'Hotel Live Stage' : '精品酒店实时经营场景'}
     >
       {/* Dynamic Atmospheric Sky FX */}
       <div className="stage-sky-fx" aria-hidden="true">
@@ -151,7 +172,7 @@ export function HotelStage({
             />
           ))}
 
-        {schedule.conditionId === 'weekday_rain' &&
+        {(schedule.weather === 'rain' || schedule.weather === 'extreme') &&
           RAIN_OFFSETS.map((leftPct, i) => (
             <div
               key={leftPct}
@@ -184,9 +205,10 @@ export function HotelStage({
       <div className="stage-top-bar">
         <span className="stage-weather-badge">
           <span>{condition.weatherIcon}</span>
-          <span>{condition.name}</span>
+          <span>{condName}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>· {weatherLabel}</span>
           <span className="tabular" style={{ color: '#1d4ed8' }}>
-            参考¥{preview.marketFairPrice}
+            {lang === 'en' ? 'Fair' : '参考'} ¥{preview.marketFairPrice}
           </span>
         </span>
 
@@ -202,30 +224,55 @@ export function HotelStage({
           </span>
         ) : (
           mode === 'preview' &&
-          state.day < MAX_DAYS && (
+          state.day < state.schedule.length && (
             <button
               id="morning-radar-ad-btn"
               type="button"
               className="radar-btn"
               disabled={!canUseRadar || adBusy}
               onClick={onUnlockRadar}
-              title="看视频提前剧透未来3天行情"
+              title={lang === 'en' ? 'Watch ad for 3-day market radar' : '看视频提前剧透未来3天行情'}
             >
               {adBusy
-                ? '雷达中…'
+                ? '...'
                 : radarCooldown
                   ? `📡 D${state.forecastRadarCooldownUntilDay}`
-                  : '📡 剧透3日'}
+                  : lang === 'en'
+                    ? '📡 3d Radar'
+                    : '📡 剧透3日'}
             </button>
           )
         )}
       </div>
 
-      {/* Skyline Row: Optional Branch Towers Flanking Main Boutique Hotel */}
+      {/* Active Modifiers / AR / Deferred Bill Status Pills */}
+      {((state.activeModifiers ?? []).length > 0 ||
+        (state.accountsReceivable ?? []).length > 0 ||
+        (state.deferredBills ?? []).length > 0) && (
+        <div className="stage-modifiers-bar">
+          {(state.activeModifiers ?? []).map((m) => (
+            <span key={m.id} className="stage-weather-badge" style={{ fontSize: '10px' }}>
+              {pickText(m.label, lang)} · {m.remainingDays}d
+            </span>
+          ))}
+          {(state.accountsReceivable ?? []).map((ar) => (
+            <span key={ar.id} className="stage-weather-badge" style={{ fontSize: '10px', color: '#15803d' }}>
+              AR +¥{ar.amount.toLocaleString()} (D{ar.dueDay})
+            </span>
+          ))}
+          {(state.deferredBills ?? []).map((b) => (
+            <span key={b.id} className="stage-weather-badge" style={{ fontSize: '10px', color: '#b45309' }}>
+              ⏳ {lang === 'en' ? 'Bill' : '延付'} -¥{b.amount.toLocaleString()} (D{b.dueDay})
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Skyline Row: Optional Branch Towers Flanking Main Hotel */}
       <div className="stage-skyline-row">
         {branchCount >= 1 && (
-          <div className="branch-tower" aria-label="滨海度假分店">
-            <span className="branch-label">滨海分店</span>
+          <div className="branch-tower">
+            <span className="branch-label">{lang === 'en' ? 'Branch 1' : '分店 1'}</span>
             <div className="branch-windows">
               {Array.from({ length: 6 }, (_, i) => (
                 <div key={i} className="branch-win" />
@@ -234,20 +281,19 @@ export function HotelStage({
           </div>
         )}
 
-        {/* Main Boutique Hotel */}
         <div className="hotel-building-wrap">
           <div className="rooftop-strip">
             <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
               {renoTag && <span className={`roof-sign ${renoLv >= 3 ? 'gold' : ''}`}>{renoTag}</span>}
-              {hasMiniapp && <span className="roof-sign">直订</span>}
+              {hasMiniapp && <span className="roof-sign">{lang === 'en' ? 'Direct' : '直订'}</span>}
               {mode === 'audit' && audit && totalRooms > audit.totalRooms && (
-                <span className="roof-sign">+{totalRooms - audit.totalRooms}新房</span>
+                <span className="roof-sign">+{totalRooms - audit.totalRooms}</span>
               )}
               {hasVipLounge && <span className="roof-lounge-lights">🍸✦</span>}
             </div>
 
             {mode === 'event' ? (
-              <span className="roof-beacon" aria-label="突发事件提醒">
+              <span className="roof-beacon" aria-label="Event Alert">
                 {eventIcon}
               </span>
             ) : (
@@ -269,19 +315,18 @@ export function HotelStage({
                 }}
               >
                 {mode === 'audit' && audit
-                  ? `入住 ${audit.roomsSold}/${audit.totalRooms} (${Math.round(audit.occ * 100)}%)`
-                  : `预计 ${totalTargetLit}/${availableRooms} 间`}
+                  ? `${audit.roomsSold}/${audit.totalRooms} (${Math.round(audit.occ * 100)}%)`
+                  : `${lang === 'en' ? 'Est' : '预计'} ${totalTargetLit}/${availableRooms}`}
               </span>
             )}
           </div>
 
-          {/* 30~45 Dynamic Room Windows */}
           <div
             className={`hotel-facade ${renoClass} ${
               hasSoundproofing ? 'has-soundproofing' : ''
             } ${preview.risk.level === 'gouge' && mode === 'preview' ? 'is-gouge' : ''}`}
           >
-            <div className={`rooms-grid ${roomsGridDensity}`} aria-label="客房入住可视化网格">
+            <div className={`rooms-grid ${roomsGridDensity}`} aria-label="Room Facade Grid">
               {Array.from({ length: totalRooms }, (_, idx) => {
                 const isNewlyBuilt =
                   mode === 'audit' && audit != null && idx >= audit.totalRooms;
@@ -296,18 +341,18 @@ export function HotelStage({
                   mode === 'simulating' &&
                   litClass !== '' &&
                   idx >= Math.max(0, visibleLitCap - 4);
-                const roomNo = `${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}房`;
+                const roomNo = `#${Math.floor(idx / 5) + 1}0${(idx % 5) + 1}`;
                 const inspectLabel = isNewlyBuilt
-                  ? `${roomNo} · 今夜新建`
+                  ? `${roomNo} · ${lang === 'en' ? 'New Room' : '今夜新建'}`
                   : isOffline
-                    ? `${roomNo} · 停售维修`
+                    ? `${roomNo} · ${lang === 'en' ? 'Temp Closed' : '临时封房停售'}`
                     : litClass === 'lit-group'
-                      ? `${roomNo} · 团单包房`
+                      ? `${roomNo} · ${lang === 'en' ? 'Group Block' : '协议团单'}`
                       : litClass === 'lit-ota'
-                        ? `${roomNo} · 订房平台`
+                        ? `${roomNo} · OTA`
                         : litClass === 'lit-member'
-                          ? `${roomNo} · 回头客免抽成`
-                          : `${roomNo} · 空房待售`;
+                          ? `${roomNo} · ${lang === 'en' ? 'Direct / Walk-in' : '直订/散客免佣'}`
+                          : `${roomNo} · ${lang === 'en' ? 'Vacant' : '空房待售'}`;
                 const inspectTone: StagePopup['tone'] = isNewlyBuilt
                   ? 'cyan'
                   : isOffline
@@ -334,37 +379,32 @@ export function HotelStage({
             </div>
           </div>
 
-          {/* Ground Floor Boutique Lobby + Optional Western Restaurant Wing */}
           <div className="lobby-floor">
             <div style={{ minWidth: '58px' }}>
               {hasCoffee ? (
-                <span className="cafe-corner" title="大堂现磨咖啡角">
-                  <span className="cafe-steam">~</span>☕ 咖啡
+                <span className="cafe-corner">
+                  <span className="cafe-steam">~</span>☕
                 </span>
               ) : hasLaundry ? (
-                <span className="laundry-led" title="自助洗烘与智能锁">
-                  ⚡降本
-                </span>
+                <span className="laundry-led">⚡VC↓</span>
               ) : null}
             </div>
 
-            <div className="lobby-doors">栖梧</div>
+            <div className="lobby-doors">REVPAR</div>
 
             <div style={{ minWidth: '72px', textAlign: 'right' }}>
               {restLv >= 1 ? (
-                <span className="restaurant-wing" title="酒店自营西餐厅">
-                  🍽️ {restLv >= 2 ? '主厨餐厅' : '西餐厅'}
+                <span className="restaurant-wing">
+                  🍽️ {lang === 'en' ? `Bistro ${restLv}` : restLv >= 2 ? '主厨餐厅' : '西餐厅'}
                 </span>
-              ) : hasCoffee && hasLaundry ? (
-                <span className="laundry-led">⚡降本</span>
               ) : null}
             </div>
           </div>
         </div>
 
         {branchCount >= 2 && (
-          <div className="branch-tower" aria-label="CBD旗舰分店">
-            <span className="branch-label">CBD分店</span>
+          <div className="branch-tower">
+            <span className="branch-label">{lang === 'en' ? 'Branch 2' : '分店 2'}</span>
             <div className="branch-windows">
               {Array.from({ length: 6 }, (_, i) => (
                 <div key={i} className="branch-win" />
@@ -374,7 +414,7 @@ export function HotelStage({
         )}
       </div>
 
-      {/* Dedicated Animated Boulevard Sidewalk for Walking Guests */}
+      {/* Animated Sidewalk */}
       <div className="sidewalk-lane" aria-hidden="true">
         {mode !== 'event' &&
           Array.from({ length: guestWalkerCount }, (_, i) => {
@@ -382,7 +422,7 @@ export function HotelStage({
             const icon =
               preview.risk.level === 'gouge' && i === 0 && mode === 'preview'
                 ? '💢'
-                : i === 0 && memberCount > 0
+                : i === 0 && directCount > 0
                   ? '🧳'
                   : '🚶';
             return (
@@ -399,18 +439,18 @@ export function HotelStage({
           })}
       </div>
 
-      {/* Clean Legend & Live Status Footer */}
+      {/* Footer Legend */}
       <div className="street-strip">
         <div style={{ display: 'flex', gap: '8px', zIndex: 5 }}>
           <span className="stage-footer-badge">
-            <span style={{ color: '#d97706' }}>●</span> 平台 {otaCount}
+            <span style={{ color: '#d97706' }}>●</span> OTA {otaCount}
           </span>
           <span className="stage-footer-badge">
-            <span style={{ color: '#2563eb' }}>●</span> 回头客 {memberCount}
+            <span style={{ color: '#2563eb' }}>●</span> {lang === 'en' ? 'Direct' : '直订'} {directCount}
           </span>
           {groupCount > 0 && (
             <span className="stage-footer-badge">
-              <span style={{ color: '#0284c7' }}>●</span> 团单 {groupCount}
+              <span style={{ color: '#0284c7' }}>●</span> {lang === 'en' ? 'Group' : '团单'} {groupCount}
             </span>
           )}
         </div>
@@ -422,23 +462,20 @@ export function HotelStage({
             className="skip-sim-btn"
             onClick={onSkipSim}
           >
-            营业演出中 · 跳过 ⏭
+            {lang === 'en' ? 'Skip ⏭' : '跳过演出 ⏭'}
           </button>
         ) : (
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', zIndex: 5 }}>
-            {preview.staffMode !== 'standard' && mode !== 'audit' && (
-              <span className="stage-footer-badge">
-                {preview.staffMode === 'lean' ? '🧹精简' : '🌟管家'}
-              </span>
-            )}
             <span className="stage-footer-badge tabular">
-              {mode === 'audit' && audit ? `房均 ¥${audit.revPAR}` : `房价 ¥${preview.effectiveAdr}`}
+              {mode === 'audit' && audit
+                ? `RevPAR ¥${audit.revPAR}`
+                : `ADR ¥${preview.effectiveAdr}`}
             </span>
           </div>
         )}
       </div>
 
-      {/* Floating Currency / Feedback Popups */}
+      {/* Floating Popups */}
       {floatingPopups.map((pop) => (
         <div
           key={pop.id}

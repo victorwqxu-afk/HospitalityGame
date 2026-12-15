@@ -8,6 +8,8 @@ import {
 } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
 import type { DailyDecision, GameState } from '../engine/types';
+import { pickText, UI_TEXT } from '../i18n';
+import { useMetaStore } from '../store/useMetaStore';
 import { playTick } from '../utils/sound';
 
 interface OperationsDockProps {
@@ -23,15 +25,17 @@ export function OperationsDock({
   onUpdateDecision,
   onConfirmDecision,
 }: OperationsDockProps) {
+  const lang = useMetaStore((s) => s.language);
   const schedule = state.schedule[state.day - 1];
   const decision = state.currentDecision;
   const remAfterGroup = Math.max(0, preview.availableRooms - preview.groupRooms);
+  const cycleDay = schedule.cycleDay ?? (((state.day - 1) % 30) + 1);
 
   const upcomingMilestone = [
-    MILESTONE_INFO.day10_inspection,
-    MILESTONE_INFO.day15_rent,
-    MILESTONE_INFO.day25_festival,
-  ].find((ms) => ms.day >= state.day && ms.day - state.day <= 2);
+    MILESTONE_INFO.bill_day_10,
+    MILESTONE_INFO.bill_day_20,
+    MILESTONE_INFO.quarter_festival,
+  ].find((ms) => ms.day >= cycleDay && ms.day - cycleDay <= 2);
 
   const riskPillClass =
     preview.risk.level === 'gouge'
@@ -41,15 +45,6 @@ export function OperationsDock({
         : preview.risk.level === 'premium'
           ? 'cyan'
           : 'lime';
-
-  const riskShortLabel =
-    preview.risk.level === 'gouge'
-      ? '⚠️ 涨太高了'
-      : preview.risk.level === 'dumping'
-        ? '⚠️ 太便宜伤口碑'
-        : preview.risk.level === 'premium'
-          ? '📈 旺季多赚'
-          : '✓ 价格合适';
 
   const snapToFairPrice = () => {
     playTick();
@@ -61,47 +56,51 @@ export function OperationsDock({
   };
 
   const applyQuotaPreset = (mode: 'all_ota' | 'balanced' | 'private_only') => {
+    if (preview.otaLocked) return;
     playTick();
     if (mode === 'all_ota') {
       onUpdateDecision({ otaQuota: remAfterGroup });
     } else if (mode === 'private_only') {
       onUpdateDecision({ otaQuota: 0 });
     } else {
-      const reserve = Math.min(remAfterGroup, Math.round(state.memberPool));
+      const reserve = Math.min(remAfterGroup, Math.max(2, Math.round(state.memberPool * 0.25)));
       onUpdateDecision({ otaQuota: Math.max(0, remAfterGroup - reserve) });
     }
   };
 
-  return (
-    <section className="dock-body phase-enter" aria-label="今日经营控制台">
-      {/* Compact Milestone / Active Buff Chips */}
-      {(upcomingMilestone || state.activeBuffs.length > 0) && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
-          {upcomingMilestone && (
-            <span className="pill amber">
-              {upcomingMilestone.day === state.day
-                ? `🚨 今日：${upcomingMilestone.shortLabel}`
-                : `⏳ D${upcomingMilestone.day} ${upcomingMilestone.shortLabel}`}
-            </span>
-          )}
-          {state.activeBuffs.map((b) => (
-            <span key={b.id} className="pill cyan" title={b.description}>
-              {b.label} · {b.remainingDays}天
-            </span>
-          ))}
-        </div>
-      )}
+  const diffPct = Math.round(
+    ((preview.effectiveAdr - preview.marketFairPrice) / Math.max(1, preview.marketFairPrice)) * 100,
+  );
 
-      {/* Compact 1-Tap Group Offer Row */}
+  return (
+    <section className="dock-body phase-enter" aria-label={lang === 'en' ? 'Operations Console' : '今日经营控制台'}>
+      {/* Milestone & Morning Briefing Chip */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
+        <span className="pill" style={{ whiteSpace: 'normal', lineHeight: 1.35 }}>
+          📰 {pickText(schedule.morningHeadlineI18n, lang)}
+        </span>
+        {upcomingMilestone && (
+          <span className="pill amber">
+            {upcomingMilestone.day === cycleDay ? '🚨 ' : `⏳ D${state.day + (upcomingMilestone.day - cycleDay)} `}
+            {pickText(upcomingMilestone.shortLabel, lang)}
+          </span>
+        )}
+      </div>
+
+      {/* Group Offer */}
       {schedule.groupOffer && (
         <div className={`glass-card ${decision.acceptGroup ? 'cyan-edge' : ''}`}>
           <div className="card-row-between">
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: '12px', fontWeight: 700, color: '#0369a1' }}>
-                🚌 团单：{schedule.groupOffer.clientName}
+                🚌 {pickText(UI_TEXT.groupOfferTitle, lang)}：
+                {schedule.groupOffer.clientNameI18n
+                  ? pickText(schedule.groupOffer.clientNameI18n, lang)
+                  : schedule.groupOffer.clientName}
               </div>
               <div className="tabular" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
-                {schedule.groupOffer.rooms}间 × ¥{schedule.groupOffer.pricePerRoom} · 免抽成
+                {schedule.groupOffer.rooms} {pickText(UI_TEXT.roomsUnit, lang)} × ¥{schedule.groupOffer.pricePerRoom} ·{' '}
+                {lang === 'en' ? '0% Fee' : '免抽成'}
               </div>
             </div>
             <div style={{ display: 'flex', gap: '5px', flexShrink: 0 }}>
@@ -114,7 +113,7 @@ export function OperationsDock({
                   onUpdateDecision({ acceptGroup: false });
                 }}
               >
-                婉拒
+                {pickText(UI_TEXT.groupDecline, lang)}
               </button>
               <button
                 id="group-accept-btn"
@@ -125,61 +124,60 @@ export function OperationsDock({
                   onUpdateDecision({ acceptGroup: true });
                 }}
               >
-                接团({schedule.groupOffer.rooms}间)
+                {pickText(UI_TEXT.groupAccept, lang)} ({schedule.groupOffer.rooms})
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Compact Room Price Control Card */}
-      <div className="glass-card lime-edge" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {/* Room Price Control */}
+      <div className="glass-card lime-edge" style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
         <div className="card-row-between">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px' }}>
-            <span className="kicker">房间价格</span>
-            <span className="tabular" style={{ fontSize: '22px', fontWeight: 800, color: 'var(--lime-bright)' }}>
+            <span className="kicker">{pickText(UI_TEXT.roomPriceLabel, lang)}</span>
+            <span className="tabular" style={{ fontSize: '21px', fontWeight: 800, color: 'var(--lime-bright)' }}>
               ¥{preview.effectiveAdr}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <span className={`pill ${riskPillClass}`}>{riskShortLabel}</span>
+            <span className={`pill ${riskPillClass}`}>
+              {lang === 'en' ? preview.risk.labelEn : preview.risk.label}
+            </span>
             <button
               id="snap-fair-price-btn"
               type="button"
               className="preset-btn"
               onClick={snapToFairPrice}
             >
-              按参考价 ¥{preview.marketFairPrice}
+              {pickText(UI_TEXT.snapFairPrice, lang)} ¥{preview.marketFairPrice}
             </button>
           </div>
         </div>
 
-        {(() => {
-          const diffPct = Math.round(
-            ((preview.effectiveAdr - preview.marketFairPrice) /
-              Math.max(1, preview.marketFairPrice)) *
-              100,
-          );
-          return (
-            <div className="card-row-between" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              <span>
-                {diffPct === 0
-                  ? '✓ 贴合今日参考价'
-                  : diffPct > 0
-                    ? `📈 比参考价高 ${diffPct}%`
-                    : `📉 低于参考价 ${Math.abs(diffPct)}%`}
-              </span>
-              <span className="tabular">调价范围 ¥{MIN_ADR}~¥{preview.adrCeiling}</span>
-            </div>
-          );
-        })()}
+        <div className="card-row-between" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+          <span>
+            {diffPct === 0
+              ? lang === 'en'
+                ? '✓ Right at market fair rate'
+                : '✓ 贴合今日市场公允价'
+              : diffPct > 0
+                ? lang === 'en'
+                  ? `📈 +${diffPct}% above fair rate`
+                  : `📈 高出参考价 ${diffPct}%`
+                : lang === 'en'
+                  ? `📉 ${Math.abs(diffPct)}% below fair rate`
+                  : `📉 低于参考价 ${Math.abs(diffPct)}%`}
+          </span>
+          <span className="tabular">¥{MIN_ADR}~¥{preview.adrCeiling}</span>
+        </div>
 
         <div className="slider-row">
           <button
             id="adr-minus-btn"
             type="button"
             className="stepper-btn"
-            aria-label="房价降 10 元"
+            aria-label="-10 ADR"
             disabled={preview.effectiveAdr <= MIN_ADR}
             onClick={() => {
               playTick();
@@ -192,7 +190,7 @@ export function OperationsDock({
             id="adr-slider"
             type="range"
             className="tactical-slider"
-            aria-label="今日房间价格滑块"
+            aria-label={pickText(UI_TEXT.roomPriceLabel, lang)}
             min={MIN_ADR}
             max={preview.adrCeiling}
             step={ADR_STEP}
@@ -203,7 +201,7 @@ export function OperationsDock({
             id="adr-plus-btn"
             type="button"
             className="stepper-btn"
-            aria-label="房价涨 10 元"
+            aria-label="+10 ADR"
             disabled={preview.effectiveAdr >= preview.adrCeiling}
             onClick={() => {
               playTick();
@@ -216,31 +214,46 @@ export function OperationsDock({
 
         {preview.adrCeiling < MAX_ADR && (
           <div className="pill amber" style={{ alignSelf: 'flex-start' }}>
-            价格战限价上限 ¥{preview.adrCeiling}
+            {lang === 'en' ? `Cap ¥${preview.adrCeiling}` : `限价上限 ¥${preview.adrCeiling}`}
           </div>
         )}
       </div>
 
-      {/* Compact Platform Channel Quota Control */}
-      <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+      {/* OTA Quota Control (Locked at 0 when Real Estate Veteran Days 1-30) */}
+      <div
+        className={`glass-card ${preview.otaLocked ? 'amber-edge' : ''}`}
+        style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}
+      >
         <div className="card-row-between">
-          <span className="kicker">给订房平台放几间</span>
+          <span className="kicker">{pickText(UI_TEXT.otaQuotaLabel, lang)}</span>
           <div style={{ display: 'flex', gap: '6px', fontSize: '11px' }} className="tabular">
-            <span style={{ color: '#b45309', fontWeight: 700 }}>平台 {preview.otaCap}</span>
+            <span style={{ color: '#b45309', fontWeight: 700 }}>
+              {pickText(UI_TEXT.otaQuotaAllocated, lang)} {preview.otaCap}
+            </span>
             <span style={{ color: 'var(--text-muted)' }}>|</span>
             <span style={{ color: 'var(--lime-bright)', fontWeight: 700 }}>
-              留给回头客 {preview.reservedForMembers}
+              {pickText(UI_TEXT.otaQuotaMembers, lang)} {preview.reservedForMembers}
             </span>
           </div>
         </div>
+
+        {preview.otaLocked && (
+          <div
+            id="tycoon-ota-lock-notice"
+            className="pill amber"
+            style={{ whiteSpace: 'normal', lineHeight: 1.35 }}
+          >
+            🏢 {pickText(UI_TEXT.tycoonOtaNotice, lang)}
+          </div>
+        )}
 
         <div className="slider-row">
           <button
             id="ota-minus-btn"
             type="button"
             className="stepper-btn"
-            aria-label="减少 1 间平台放房"
-            disabled={preview.otaCap <= 0}
+            aria-label="-1 OTA"
+            disabled={preview.otaLocked || preview.otaCap <= 0}
             onClick={() => {
               playTick();
               onUpdateDecision({ otaQuota: preview.otaCap - 1 });
@@ -252,10 +265,11 @@ export function OperationsDock({
             id="ota-quota-slider"
             type="range"
             className="tactical-slider amber-thumb"
-            aria-label="平台放房配额滑块"
+            aria-label={pickText(UI_TEXT.otaQuotaLabel, lang)}
             min={0}
             max={remAfterGroup}
             step={1}
+            disabled={preview.otaLocked}
             value={preview.otaCap}
             onChange={(e) => onUpdateDecision({ otaQuota: Number(e.target.value) })}
           />
@@ -263,8 +277,8 @@ export function OperationsDock({
             id="ota-plus-btn"
             type="button"
             className="stepper-btn"
-            aria-label="增加 1 间平台放房"
-            disabled={preview.otaCap >= remAfterGroup}
+            aria-label="+1 OTA"
+            disabled={preview.otaLocked || preview.otaCap >= remAfterGroup}
             onClick={() => {
               playTick();
               onUpdateDecision({ otaQuota: preview.otaCap + 1 });
@@ -274,41 +288,43 @@ export function OperationsDock({
           </button>
         </div>
 
-        <div className="preset-row">
-          <button
-            id="preset-all-ota"
-            type="button"
-            className={`preset-btn ${preview.otaCap === remAfterGroup ? 'active' : ''}`}
-            onClick={() => applyQuotaPreset('all_ota')}
-          >
-            全给平台
-          </button>
-          <button
-            id="preset-balanced"
-            type="button"
-            className="preset-btn"
-            onClick={() => applyQuotaPreset('balanced')}
-          >
-            留{Math.min(remAfterGroup, Math.round(state.memberPool))}间给老客
-          </button>
-          <button
-            id="preset-private-only"
-            type="button"
-            className={`preset-btn ${preview.otaCap === 0 ? 'active' : ''}`}
-            onClick={() => applyQuotaPreset('private_only')}
-          >
-            不给平台
-          </button>
-        </div>
+        {!preview.otaLocked && (
+          <div className="preset-row">
+            <button
+              id="preset-all-ota"
+              type="button"
+              className={`preset-btn ${preview.otaCap === remAfterGroup ? 'active' : ''}`}
+              onClick={() => applyQuotaPreset('all_ota')}
+            >
+              {pickText(UI_TEXT.presetAllOta, lang)}
+            </button>
+            <button
+              id="preset-balanced"
+              type="button"
+              className="preset-btn"
+              onClick={() => applyQuotaPreset('balanced')}
+            >
+              {pickText(UI_TEXT.presetBalanced, lang)}
+            </button>
+            <button
+              id="preset-private-only"
+              type="button"
+              className={`preset-btn ${preview.otaCap === 0 ? 'active' : ''}`}
+              onClick={() => applyQuotaPreset('private_only')}
+            >
+              {pickText(UI_TEXT.presetPrivateOnly, lang)}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Compact Daily Staffing Mode Control */}
+      {/* Daily Staffing Mode */}
       <div
         className="glass-card"
         style={{ display: 'flex', flexDirection: 'column', gap: '5px', padding: '8px 10px' }}
       >
         <div className="card-row-between">
-          <span className="kicker">今日员工排班</span>
+          <span className="kicker">{pickText(UI_TEXT.staffingTitle, lang)}</span>
           <span
             style={{
               fontSize: '10.5px',
@@ -321,9 +337,7 @@ export function OperationsDock({
                     : 'var(--text-muted)',
             }}
           >
-            {preview.staffMode === 'lean' && preview.estOccHigh >= 0.72
-              ? '⚠️ 住满72%易忙不过来'
-              : STAFFING_MODES[preview.staffMode].shortHint}
+            {pickText(STAFFING_MODES[preview.staffMode].shortHintI18n, lang)}
           </span>
         </div>
         <div className="preset-row">
@@ -338,40 +352,31 @@ export function OperationsDock({
                 onUpdateDecision({ staffMode: mode.id });
               }}
             >
-              {mode.icon}{' '}
-              {mode.id === 'lean'
-                ? '精简 -¥450'
-                : mode.id === 'standard'
-                  ? '标准班次'
-                  : '管家 +¥550'}
+              {mode.icon} {pickText(mode.labelI18n, lang)}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Live Profit Estimate + Launch Button */}
+      {/* STRICTLY ONLY Expected Occupancy (NO expected profit!) */}
       <div
         className="glass-card card-row-between"
         style={{ padding: '8px 12px', background: '#f1f6fd' }}
       >
         <div>
-          <div className="hud-label">预计入住率</div>
-          <div className="tabular" style={{ fontSize: '13px', fontWeight: 700 }}>
+          <div className="hud-label">{pickText(UI_TEXT.expectedOccupancyTitle, lang)}</div>
+          <div className="tabular" style={{ fontSize: '14px', fontWeight: 800, color: 'var(--lime-bright)' }}>
             {Math.round(preview.estOccLow * 100)}% ~ {Math.round(preview.estOccHigh * 100)}%
           </div>
         </div>
+        <span className="pill cyan tabular">
+          {preview.estRoomsLow} ~ {preview.estRoomsHigh} / {preview.totalRooms} {pickText(UI_TEXT.roomsUnit, lang)}
+        </span>
       </div>
 
       {state.day === 1 && (
-        <div
-          style={{
-            fontSize: '11px',
-            color: 'var(--lime-bright)',
-            textAlign: 'center',
-            fontWeight: 600,
-          }}
-        >
-          💡 小贴士：试着滑动房间价格看预计入住率变化，满意后点开店营业
+        <div style={{ fontSize: '11px', color: 'var(--lime-bright)', textAlign: 'center', fontWeight: 600 }}>
+          {pickText(UI_TEXT.day1Tip, lang)}
         </div>
       )}
 
@@ -381,7 +386,7 @@ export function OperationsDock({
         className="btn-lime"
         onClick={onConfirmDecision}
       >
-        ▶ 开店营业 · 查看今晚客流
+        {pickText(UI_TEXT.openBusinessBtn, lang)}
       </button>
     </section>
   );

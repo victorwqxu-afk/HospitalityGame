@@ -1,13 +1,19 @@
-export type Difficulty = 'easy' | 'normal' | 'hard';
+import type { PersonaId } from '../data/personas';
+import type { LocalizedText, ScenarioId } from '../data/scenarios';
+
+export type Difficulty = 'standard' | 'hard' | 'hell';
 
 export type Phase =
   | 'title'
   | 'morning'
   | 'decision'
   | 'event'
+  | 'event_result'
   | 'audit'
   | 'gameover'
   | 'victory';
+
+export type WeatherId = 'sunny' | 'cloudy' | 'rain' | 'extreme';
 
 export type MarketConditionId =
   | 'weekday_normal'
@@ -20,9 +26,12 @@ export type MarketConditionId =
 export interface MarketConditionConfig {
   id: MarketConditionId;
   name: string;
+  nameI18n?: LocalizedText;
   shortTag: string;
+  shortTagI18n?: LocalizedText;
   weatherIcon: string;
   briefing: string;
+  briefingI18n?: LocalizedText;
   demandMult: number;
   priceMult: number;
   upElasticity: number;
@@ -33,40 +42,90 @@ export interface MarketConditionConfig {
 export interface GroupOffer {
   id: string;
   clientName: string;
+  clientNameI18n?: LocalizedText;
   description: string;
+  descriptionI18n?: LocalizedText;
   rooms: number;
   pricePerRoom: number;
   discountNote: string;
+  discountNoteI18n?: LocalizedText;
 }
 
-export type MilestoneId = 'day10_inspection' | 'day15_rent' | 'day25_festival';
+export type MilestoneId = 'bill_day_10' | 'bill_day_20' | 'quarter_festival';
 
 export interface DaySchedule {
   day: number;
+  cycleDay: number;
   weekdayIndex: number; // 0 = Mon ... 6 = Sun
   weekdayLabel: string;
+  weekdayLabelI18n: LocalizedText;
   isWeekend: boolean;
+  weather: WeatherId;
+  isPeakEvent: boolean;
+  dayDemandMultiplier: number;
   conditionId: MarketConditionId;
   milestoneId?: MilestoneId;
   groupOffer?: GroupOffer;
   morningHeadline: string;
+  morningHeadlineI18n: LocalizedText;
 }
 
 export interface ActiveBuff {
   id: string;
   label: string;
+  labelI18n?: LocalizedText;
   description: string;
+  descriptionI18n?: LocalizedText;
   remainingDays: number;
-  demandMultMod?: number; // e.g. +0.25 => * 1.25
-  memberDemandMultMod?: number; // e.g. +0.40 => * 1.40
-  vcDelta?: number; // e.g. -5
-  fcDelta?: number; // e.g. +1000
-  fairPriceMod?: number; // temporary fair price offset
-  otaCommissionDelta?: number; // e.g. -0.02 or +0.02
-  otaTrafficMult?: number; // e.g. 0.5
-  unavailableRooms?: number; // e.g. 8
-  lockedAdrDiscount?: number; // e.g. 0.25 (max ADR capped or forced discount)
-  conversionRateBonus?: number; // e.g. +0.25 OTA -> member conversion
+  demandMultMod?: number;
+  memberDemandMultMod?: number;
+  vcDelta?: number;
+  fcDelta?: number;
+  fairPriceMod?: number;
+  otaCommissionDelta?: number;
+  otaTrafficMult?: number;
+  unavailableRooms?: number;
+  lockedAdrDiscount?: number;
+  conversionRateBonus?: number;
+}
+
+export interface ActiveModifier {
+  id: string;
+  label: LocalizedText;
+  description: LocalizedText;
+  remainingDays: number;
+  tempClosedRooms?: number;
+  tempFcDelta?: number;
+  demandMultiplier?: number;
+  otaTrafficMult?: number;
+  vcDelta?: number;
+  fairPriceMod?: number;
+}
+
+export interface ReceivableItem {
+  id: string;
+  label: LocalizedText;
+  amount: number;
+  dueDay: number;
+}
+
+export interface DeferredBill {
+  id: string;
+  label: LocalizedText;
+  amount: number;
+  dueDay: number;
+}
+
+export interface QuarterBriefing {
+  quarter: number;
+  day: number;
+  prevDailyFc: number;
+  newDailyFc: number;
+  prevBillAmount: number;
+  newBillAmount: number;
+  inflationMultiplier: number;
+  billInflationMultiplier: number;
+  demandPressurePenalty: number;
 }
 
 export interface BridgeLoan {
@@ -86,10 +145,14 @@ export type UpgradeId =
 export interface UpgradeConfig {
   id: UpgradeId;
   name: string;
+  nameI18n?: LocalizedText;
   cost: number;
   tag: string;
+  tagI18n?: LocalizedText;
   description: string;
+  descriptionI18n?: LocalizedText;
   effectSummary: string;
+  effectSummaryI18n?: LocalizedText;
   fairPriceBonus?: number;
   vcReduction?: number;
   dailyRatingBonus?: number;
@@ -103,10 +166,14 @@ export type MarketingActionId = 'frontdesk_gift' | 'member_coupon' | 'xhs_campai
 export interface MarketingActionConfig {
   id: MarketingActionId;
   name: string;
+  nameI18n?: LocalizedText;
   cost: number;
   tag: string;
+  tagI18n?: LocalizedText;
   description: string;
+  descriptionI18n?: LocalizedText;
   effectSummary: string;
+  effectSummaryI18n?: LocalizedText;
 }
 
 export type EventCategory = 'crisis' | 'opportunity' | 'competitor' | 'milestone';
@@ -115,8 +182,11 @@ export type AdPlacement = 'forecast_radar' | 'event_rescue' | 'bankruptcy_reviva
 
 export interface EventEffectSpec {
   cashDelta?: number;
-  cashDeltaAdrMultiplier?: number; // e.g. -1 => deduct 1x today's ADR
+  cashDeltaAdrMultiplier?: number;
   ratingDelta?: number;
+  otaScoreDelta?: number;
+  otaRelationDelta?: number;
+  facilityConditionDelta?: number;
   fairPricePermanentDelta?: number;
   memberPoolDelta?: number;
   unavailableRoomsToday?: number;
@@ -129,10 +199,24 @@ export interface EventEffectSpec {
   grantBuff?: ActiveBuff;
   setNextDayCondition?: MarketConditionId;
   nextDayBuff?: ActiveBuff;
+  newModifiers?: ActiveModifier[];
+  accountsReceivable?: {
+    amount: number;
+    dueInDays: number;
+    label?: LocalizedText;
+  };
+  deferBill?: {
+    amount: number;
+    dueInDays: number;
+    label?: LocalizedText;
+  };
   probabilityBranch?: {
-    chance: number; // probability of triggering the risk branch (0..1)
+    chance: number;
+    isPositiveBranch?: boolean;
     triggeredText: string;
+    triggeredTextI18n?: LocalizedText;
     safeText: string;
+    safeTextI18n?: LocalizedText;
     triggeredEffects: Omit<EventEffectSpec, 'probabilityBranch'>;
   };
 }
@@ -140,20 +224,27 @@ export interface EventEffectSpec {
 export interface EventChoice {
   id: string;
   label: string;
+  labelI18n?: LocalizedText;
   tag: string;
+  tagI18n?: LocalizedText;
   previewSummary: string;
+  riskHint?: LocalizedText;
   requiresAd?: boolean;
   adPlacement?: AdPlacement;
   outcomeText: string;
+  outcomeTextI18n?: LocalizedText;
   effects: EventEffectSpec;
 }
 
 export interface GameEvent {
   id: string;
   title: string;
+  titleI18n?: LocalizedText;
   category: EventCategory;
   story: string;
+  storyI18n?: LocalizedText;
   milestoneId?: MilestoneId;
+  isScenarioExclusive?: boolean;
   isEligible?: (state: GameState) => boolean;
   choices: EventChoice[];
 }
@@ -161,13 +252,25 @@ export interface GameEvent {
 export interface EventResolution {
   eventId: string;
   eventTitle: string;
+  eventTitleI18n?: LocalizedText;
   choiceId: string;
   choiceLabel: string;
+  choiceLabelI18n?: LocalizedText;
   usedAd: boolean;
   outcomeText: string;
+  outcomeTextI18n?: LocalizedText;
   probabilityTriggered?: boolean;
   cashDelta: number;
   ratingDelta: number;
+  otaScoreDelta: number;
+  facilityConditionDelta: number;
+  memberPoolDelta: number;
+  pFairDelta: number;
+  immunityTriggered?: boolean;
+  deferredBillDueDay?: number;
+  receivableDueDay?: number;
+  receivableAmount?: number;
+  modifierTags: LocalizedText[];
   summaryTags: string[];
 }
 
@@ -182,6 +285,7 @@ export interface DailyDecision {
 
 export interface RatingReason {
   label: string;
+  labelI18n?: LocalizedText;
   delta: number;
 }
 
@@ -193,10 +297,14 @@ export type ExpansionActionId =
 
 export interface DailyAuditResult {
   day: number;
+  quarter: number;
+  inflationMultiplier: number;
   conditionId: MarketConditionId;
+  weather: WeatherId;
   marketFairPrice: number;
   adr: number;
   otaQuota: number;
+  effectiveOtaCommissionRate: number;
   staffMode: StaffingMode;
   staffCostDelta: number;
   totalRooms: number;
@@ -207,6 +315,8 @@ export interface DailyAuditResult {
   otaRevenue: number;
   memberSold: number;
   memberRevenue: number;
+  walkinSold: number;
+  walkinRevenue: number;
   roomsSold: number;
   occ: number;
   revenue: number;
@@ -218,6 +328,8 @@ export interface DailyAuditResult {
   fc: number;
   operatingProfit: number;
   eventCashDelta: number;
+  receivableCollectedAmount: number;
+  deferredBillPaidAmount: number;
   loanRepaidAmount: number;
   netCashChange: number;
   endingCash: number;
@@ -225,32 +337,56 @@ export interface DailyAuditResult {
   ratingBefore: number;
   ratingAfter: number;
   ratingDelta: number;
+  otaScoreAfter: number;
+  facilityConditionBefore: number;
+  facilityConditionAfter: number;
   ratingBreakdown: RatingReason[];
   memberPoolBefore: number;
   memberPoolAfter: number;
   memberPoolDelta: number;
   memberTurnedAway: number;
   coachingTip?: string;
+  coachingTipI18n?: LocalizedText;
   eventResolution?: EventResolution;
 }
 
 export interface GameState {
   seed: number;
-  difficulty?: Difficulty;
+  scenarioId: ScenarioId;
+  personaId: PersonaId;
+  difficulty: Difficulty;
   rngState: number;
   phase: Phase;
   day: number;
+  quarter: number;
+  isEndless: boolean;
+  inflationMultiplier: number;
+  billInflationMultiplier: number;
+  startingCash: number;
+  baseTotalRooms: number;
+  baseVcPerRoom: number;
+  baseFcPerDay: number;
+  baseBillDayAmount: number;
+  baseOtaCommissionRate: number;
   cash: number;
   rating: number;
+  otaScore: number;
+  otaRelation: number;
+  facilityCondition: number;
   fairPrice: number;
   memberPool: number;
   extraRooms: number;
   renovationLevel: number;
   restaurantLevel: number;
   branchCount: number;
+  otaThrottleImmunityLeft: number;
   schedule: DaySchedule[];
   ownedUpgrades: UpgradeId[];
   activeBuffs: ActiveBuff[];
+  activeModifiers: ActiveModifier[];
+  accountsReceivable: ReceivableItem[];
+  deferredBills: DeferredBill[];
+  pendingQuarterBriefing: QuarterBriefing | null;
   bridgeLoan: BridgeLoan | null;
   usedEventIds: string[];
   currentDecision: DailyDecision;
@@ -259,6 +395,8 @@ export interface GameState {
   lastAudit: DailyAuditResult | null;
   history: DailyAuditResult[];
   marketingUsedToday: MarketingActionId | null;
+  repliedReviewIndices: number[];
+  maintenanceUsedToday: boolean;
   forecastUnlockedUntilDay: number;
   forecastRadarCooldownUntilDay: number;
   revivalUsed: boolean;
@@ -273,8 +411,12 @@ export type FinalGrade = 'S' | 'A' | 'B' | 'C' | 'D' | 'BANKRUPT';
 export interface FinalReportData {
   grade: FinalGrade;
   title: string;
+  titleI18n: LocalizedText;
   subtitle: string;
+  subtitleI18n: LocalizedText;
   isVictory: boolean;
+  isEndless: boolean;
+  quarter: number;
   daysSurvived: number;
   endingCash: number;
   assetValuation: number;
@@ -296,12 +438,18 @@ export interface FinalReportData {
   ownedUpgradesCount: number;
   adsWatchedCount: number;
   insights: string[];
+  insightsI18n: LocalizedText[];
   score: number;
 }
 
 export interface HallOfFameRecord {
   id: string;
   dateISO: string;
+  scenarioId?: ScenarioId;
+  personaId?: PersonaId;
+  difficulty?: Difficulty;
+  isEndless?: boolean;
+  quarter?: number;
   grade: FinalGrade;
   title: string;
   daysSurvived: number;
