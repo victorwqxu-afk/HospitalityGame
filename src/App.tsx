@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { evaluateAchievements } from './engine/achievements';
 import { estimateDecisionPreview } from './engine/economy';
 import { getNextExpansionOffer } from './engine/expansions';
@@ -49,10 +49,17 @@ interface PendingMockAd {
 }
 
 export interface AppProps {
-  layoutMode?: 'desktop' | 'mobile';
+  layoutMode?: 'auto' | 'desktop' | 'mobile';
 }
 
-export function App({ layoutMode = 'desktop' }: AppProps) {
+function detectAutoLayoutMode(): 'desktop' | 'mobile' {
+  if (typeof window === 'undefined') return 'desktop';
+  if (window.innerWidth <= 768) return 'mobile';
+  if (window.innerWidth < window.innerHeight && window.innerWidth <= 900) return 'mobile';
+  return 'desktop';
+}
+
+export function App({ layoutMode = 'auto' }: AppProps) {
   const state = useGameStore((s) => s.state);
   const dispatch = useGameStore((s) => s.dispatch);
   const startNewGame = useGameStore((s) => s.startNewGame);
@@ -75,6 +82,9 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
   const [muted, setMutedState] = useState<boolean>(() => isMuted());
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [showTrendModal, setShowTrendModal] = useState(false);
+  const [autoLayoutMode, setAutoLayoutMode] = useState<'desktop' | 'mobile'>(() =>
+    detectAutoLayoutMode(),
+  );
 
   const [isSimulating, setIsSimulating] = useState(false);
   const [simProgress, setSimProgress] = useState(0);
@@ -85,6 +95,7 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
   const lastCelebratedAuditDayRef = useRef<number>(0);
   const popupCounterRef = useRef<number>(0);
   const unlockedAchievementIdsRef = useRef<Set<string>>(new Set());
+  const loginTriggeredRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -126,6 +137,31 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
   }, []);
 
   const platform = useMemo(() => getPlatformBridge(requestMockAd), [requestMockAd]);
+  const isTapTap = platform.env === 'taptap';
+  const resolvedLayoutMode: 'desktop' | 'mobile' =
+    layoutMode === 'auto' ? autoLayoutMode : layoutMode;
+  const [capsuleInsets, setCapsuleInsets] = useState(() => platform.getCapsuleSafeInsets());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      if (layoutMode === 'auto') {
+        setAutoLayoutMode(detectAutoLayoutMode());
+      }
+      if (isTapTap) {
+        setCapsuleInsets(platform.getCapsuleSafeInsets());
+      }
+    };
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [layoutMode, isTapTap, platform]);
+
+  useEffect(() => {
+    if (!isTapTap || loginTriggeredRef.current) return;
+    loginTriggeredRef.current = true;
+    void platform.ensureLogin();
+  }, [isTapTap, platform]);
 
   useEffect(() => {
     if (state.phase === 'title') {
@@ -163,6 +199,9 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
           .map((a) => pickText(a.titleI18n, 'zh'));
         recordRunOutcome(report, state, unlockedTitles);
         void platform.submitLeaderboardScore(report.score, report.avgRevPAR);
+        if (state.phase === 'victory' && !state.isEndless) {
+          void platform.requestReview();
+        }
       }
       return;
     }
@@ -379,21 +418,31 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
         ? 'audit'
         : 'preview';
 
+  const stageStyle = isTapTap
+    ? ({
+        '--taptap-safe-top': `${capsuleInsets.topPx}px`,
+        '--taptap-capsule-right': `${capsuleInsets.rightPx}px`,
+      } as CSSProperties)
+    : undefined;
+
   return (
-    <div className={`app-stage layout-${layoutMode}`}>
+    <div
+      className={`app-stage layout-${resolvedLayoutMode}${isTapTap ? ' taptap-host' : ''}`}
+      style={stageStyle}
+    >
       <div className="stage-grid-overlay" aria-hidden="true" />
       <div className="stage-vignette" aria-hidden="true" />
 
       <div
-        className={`game-shell layout-${layoutMode} ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
+        className={`game-shell layout-${resolvedLayoutMode}${isTapTap ? ' taptap-host' : ''} ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
       >
         <div className="laser-line-top" aria-hidden="true" />
 
         {isWizard && (
           <StartWizard
-            layoutMode={layoutMode}
+            layoutMode={resolvedLayoutMode}
             savedRun={savedRun}
-            isTapTap={platform.env === 'taptap'}
+            isTapTap={isTapTap}
             onLaunch={handleLaunchRun}
             onContinueRun={handleContinueRun}
             onOpenLeaderboard={handleOpenLeaderboard}
@@ -404,7 +453,8 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
           <>
             <Masthead
               state={state}
-              layoutMode={layoutMode}
+              layoutMode={resolvedLayoutMode}
+              isTapTap={isTapTap}
               muted={muted}
               onToggleMute={handleToggleMute}
               onOpenTrend={() => {

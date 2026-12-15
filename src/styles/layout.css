@@ -1556,3 +1556,9 @@
   color: var(--text-secondary);
   line-height: 1.42;
 }
+
+/* TapTap Host PC / Landscape Capsule Safe Clearance */
+.taptap-host.layout-desktop .hud-top-row,
+.taptap-host.layout-desktop .wizard-header {
+  padding-right: var(--taptap-capsule-right, 108px);
+}

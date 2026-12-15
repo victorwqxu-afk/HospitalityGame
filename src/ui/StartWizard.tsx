@@ -85,19 +85,21 @@ export function StartWizard({
               ▶ {pickText(UI_TEXT.continueSaved, lang)} (D{savedRun.day} · ¥{savedRun.cash.toLocaleString()})
             </button>
           )}
-          <a
-            id={layoutMode === 'mobile' ? 'switch-to-desktop-link' : 'switch-to-mobile-link'}
-            href={layoutMode === 'mobile' ? './index.html' : './mobile.html'}
-            className="preset-btn edition-link"
-          >
-            {layoutMode === 'mobile'
-              ? lang === 'en'
-                ? '💻 Desktop'
-                : '💻 桌面版'
-              : lang === 'en'
-                ? '📱 Mobile'
-                : '📱 手机竖屏版'}
-          </a>
+          {!isTapTap && (
+            <a
+              id={layoutMode === 'mobile' ? 'switch-to-desktop-link' : 'switch-to-mobile-link'}
+              href={layoutMode === 'mobile' ? './index.html' : './mobile.html'}
+              className="preset-btn edition-link"
+            >
+              {layoutMode === 'mobile'
+                ? lang === 'en'
+                  ? '💻 Desktop'
+                  : '💻 桌面版'
+                : lang === 'en'
+                  ? '📱 Mobile'
+                  : '📱 手机竖屏版'}
+            </a>
+          )}
           <button
             id="wizard-lang-toggle-btn"
             type="button"

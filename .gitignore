@@ -1,10 +1,12 @@
 node_modules/
 dist/
+release/
 tsconfig.tsbuildinfo
 .DS_Store
 *.local
 .env
 .env.*
+!.env.example
 *.log
 coverage/
 .vite/

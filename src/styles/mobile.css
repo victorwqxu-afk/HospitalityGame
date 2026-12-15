@@ -232,3 +232,12 @@
   grid-template-columns: 1fr;
   gap: 8px;
 }
+
+/* TapTap Host Mobile Portrait Top Capsule Safe Clearance */
+.taptap-host.layout-mobile .hud-masthead {
+  padding-top: max(calc(44px + env(safe-area-inset-top)), var(--taptap-safe-top, 44px));
+}
+
+.taptap-host.layout-mobile .wizard-shell {
+  padding-top: max(calc(44px + env(safe-area-inset-top)), var(--taptap-safe-top, 44px));
+}

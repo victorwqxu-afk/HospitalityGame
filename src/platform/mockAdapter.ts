@@ -336,6 +336,10 @@ export function createMockWebAdapter(requestMockAd?: MockAdRequester): PlatformB
   return {
     env: 'web',
 
+    async ensureLogin() {
+      return { loggedIn: true, reusedSession: true };
+    },
+
     async showRewardedAd(placement: AdPlacement): Promise<RewardedAdResult> {
       if (requestMockAd) {
         return requestMockAd(placement);
@@ -355,6 +359,14 @@ export function createMockWebAdapter(requestMockAd?: MockAdRequester): PlatformB
 
     async openLeaderboard(): Promise<boolean> {
       return false;
+    },
+
+    async requestReview(): Promise<boolean> {
+      return false;
+    },
+
+    getCapsuleSafeInsets() {
+      return { topPx: 0, rightPx: 0 };
     },
   };
 }

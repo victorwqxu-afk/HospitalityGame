@@ -10,6 +10,7 @@ import { useMetaStore } from '../store/useMetaStore';
 interface MastheadProps {
   state: GameState;
   layoutMode?: 'desktop' | 'mobile';
+  isTapTap?: boolean;
   muted: boolean;
   onToggleMute: () => void;
   onOpenTrend: () => void;
@@ -20,6 +21,7 @@ interface MastheadProps {
 export function Masthead({
   state,
   layoutMode = 'desktop',
+  isTapTap = false,
   muted,
   onToggleMute,
   onOpenTrend,
@@ -158,22 +160,24 @@ export function Masthead({
               {pickText(UI_TEXT.retireEndlessBtn, lang)}
             </button>
           )}
-          <a
-            href={layoutMode === 'mobile' ? './index.html' : './mobile.html'}
-            className="icon-btn edition-link"
-            title={
-              layoutMode === 'mobile'
-                ? lang === 'en'
-                  ? 'Desktop Edition'
-                  : '切换桌面版'
-                : lang === 'en'
-                  ? 'Mobile Portrait'
-                  : '切换手机竖屏版'
-            }
-            aria-label={layoutMode === 'mobile' ? 'Desktop Edition' : 'Mobile Portrait Edition'}
-          >
-            {layoutMode === 'mobile' ? '💻' : '📱'}
-          </a>
+          {!isTapTap && (
+            <a
+              href={layoutMode === 'mobile' ? './index.html' : './mobile.html'}
+              className="icon-btn edition-link"
+              title={
+                layoutMode === 'mobile'
+                  ? lang === 'en'
+                    ? 'Desktop Edition'
+                    : '切换桌面版'
+                  : lang === 'en'
+                    ? 'Mobile Portrait'
+                    : '切换手机竖屏版'
+              }
+              aria-label={layoutMode === 'mobile' ? 'Desktop Edition' : 'Mobile Portrait Edition'}
+            >
+              {layoutMode === 'mobile' ? '💻' : '📱'}
+            </a>
+          )}
           <button
             id="hud-lang-toggle-btn"
             type="button"

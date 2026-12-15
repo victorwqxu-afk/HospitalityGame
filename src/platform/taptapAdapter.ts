@@ -6,15 +6,27 @@ import {
   saveLocalRecord,
   saveLocalRun,
 } from './mockAdapter';
-import type { PlatformBridge, RewardedAdResult } from './types';
+import type {
+  CapsuleSafeInsets,
+  PlatformBridge,
+  PlatformLoginResult,
+  RewardedAdResult,
+} from './types';
 
-interface TapErrorPayload {
+export interface TapErrorPayload {
   errno?: number | string;
   errCode?: number | string;
   errMsg?: string;
 }
 
-interface TapRewardedVideoAd {
+export interface TapReviewErrorPayload {
+  errno?: number | string;
+  code?: string | number;
+  errMsg?: string;
+  detail?: string;
+}
+
+export interface TapRewardedVideoAd {
   onLoad(cb: () => void): void;
   offLoad?(cb: () => void): void;
   onError(cb: (err: TapErrorPayload) => void): void;
@@ -26,19 +38,50 @@ interface TapRewardedVideoAd {
   destroy?(): void;
 }
 
-interface TapLeaderboardManager {
-  submitScores(params: {
-    scores: Array<{ leaderboardId: string; score: number }>;
-  }): Promise<unknown>;
-  openLeaderboard(params: { leaderboardId: string }): Promise<unknown>;
+export interface TapLeaderboardCallback {
+  onSuccess?: (res?: unknown) => void;
+  onFailure?: (code?: number | string, message?: string) => void;
 }
 
-interface TapGlobal {
+export interface TapLeaderboardManager {
+  submitScores(params: {
+    scores: Array<{ leaderboardId: string; score: number }>;
+    callback?: TapLeaderboardCallback;
+  }): void | Promise<unknown>;
+  openLeaderboard(params: {
+    leaderboardId: string;
+    callback?: TapLeaderboardCallback;
+  }): void | Promise<unknown>;
+}
+
+export interface TapMenuButtonRect {
+  top?: number;
+  bottom?: number;
+  left?: number;
+  right?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface TapGlobal {
+  checkSession?: (opts: {
+    success?: () => void;
+    fail?: (err?: TapErrorPayload) => void;
+  }) => void;
+  login?: (opts: {
+    success?: (res?: { code?: string }) => void;
+    fail?: (err?: TapErrorPayload) => void;
+  }) => void;
   createRewardedVideoAd?: (opts: {
-    adUnitId?: string;
     orientation?: 'portrait' | 'landscape';
   }) => TapRewardedVideoAd;
   getLeaderboardManager?: () => TapLeaderboardManager;
+  requestReview?: (opts?: {
+    success?: (res?: unknown) => void;
+    fail?: (err?: TapReviewErrorPayload) => void;
+    complete?: () => void;
+  }) => void | Promise<unknown>;
+  getMenuButtonBoundingClientRect?: () => TapMenuButtonRect;
 }
 
 declare global {
@@ -47,38 +90,155 @@ declare global {
   }
 }
 
-// Configure this ID in TapTap Developer Center -> 游戏服务 -> 游戏排行 before publishing
-const TAPTAP_LEADERBOARD_ID = 'xwg_30d_score';
+export interface TapTapAdapterOptions {
+  leaderboardId?: string;
+}
 
-let singletonRewardedAd: TapRewardedVideoAd | null = null;
+function getConfiguredLeaderboardId(options?: TapTapAdapterOptions): string {
+  if (options?.leaderboardId !== undefined) {
+    return options.leaderboardId.trim();
+  }
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  return (env?.VITE_TAPTAP_LEADERBOARD_ID ?? '').trim();
+}
 
 function extractTapErrorCode(err: TapErrorPayload | unknown): number | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const payload = err as TapErrorPayload;
   const raw = payload.errCode !== undefined ? payload.errCode : payload.errno;
-  if (raw === undefined) return undefined;
+  if (raw === undefined || raw === null || raw === '') return undefined;
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function getOrCreateTapRewardedAd(): TapRewardedVideoAd | null {
-  if (singletonRewardedAd) return singletonRewardedAd;
-  if (typeof window === 'undefined' || !window.tap?.createRewardedVideoAd) {
-    return null;
-  }
-  // TapTap H5 Mini Games omit adUnitId per official TapTap H5 docs
-  singletonRewardedAd = window.tap.createRewardedVideoAd({
-    orientation: 'portrait',
-  });
-  return singletonRewardedAd;
+function formatAdErrorMessage(
+  code: number | undefined,
+  errMsg?: string,
+  fallback = '广告加载失败，已平滑跳过',
+): string {
+  if (code === 1004) return '暂无合适广告填充，请稍后再试';
+  if (code === 2004 || code === 2005) return '广告请求过于频繁，请稍后再试';
+  if (code === 100) return '当前容器暂不支持该广告类型';
+  return errMsg || fallback;
 }
 
-export function createTapTapAdapter(): PlatformBridge {
+function resolveViewportOrientation(): 'portrait' | 'landscape' {
+  if (typeof window !== 'undefined' && window.innerWidth > window.innerHeight) {
+    return 'landscape';
+  }
+  return 'portrait';
+}
+
+export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBridge {
+  const leaderboardId = getConfiguredLeaderboardId(options);
+  let rewardedAd: TapRewardedVideoAd | null = null;
+  let rewardedAdOrientation: 'portrait' | 'landscape' | null = null;
+  let reviewRequested = false;
+
+  const getOrCreateRewardedAd = (): TapRewardedVideoAd | null => {
+    if (typeof window === 'undefined' || !window.tap?.createRewardedVideoAd) {
+      return null;
+    }
+    const desiredOrientation = resolveViewportOrientation();
+    if (rewardedAd && rewardedAdOrientation === desiredOrientation) {
+      return rewardedAd;
+    }
+    if (rewardedAd) {
+      try {
+        rewardedAd.destroy?.();
+      } catch {
+        // Ignore cleanup errors from container
+      }
+      rewardedAd = null;
+    }
+    // Official TapTap H5 docs: H5 Mini Games MUST omit adUnitId and pass orientation only
+    rewardedAd = window.tap.createRewardedVideoAd({
+      orientation: desiredOrientation,
+    });
+    rewardedAdOrientation = desiredOrientation;
+    return rewardedAd;
+  };
+
+  const invokeTapLogin = (): Promise<PlatformLoginResult> => {
+    const loginFn = typeof window !== 'undefined' ? window.tap?.login : undefined;
+    if (typeof loginFn !== 'function') {
+      return Promise.resolve({
+        loggedIn: false,
+        errorMessage: 'TapTap login API unavailable',
+      });
+    }
+
+    // Security note: res.code MUST only be exchanged for session_key on a trusted backend server
+    // via TapTap code2Session. Pure-client IAA gameplay never stores client secrets in the bundle.
+    return new Promise<PlatformLoginResult>((resolve) => {
+      let settled = false;
+      const settle = (res: PlatformLoginResult) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+
+      try {
+        loginFn({
+          success: (res) => {
+            settle({
+              loggedIn: Boolean(res?.code),
+              code: res?.code,
+            });
+          },
+          fail: (err) => {
+            settle({
+              loggedIn: false,
+              errorCode: extractTapErrorCode(err) ?? err?.errMsg,
+              errorMessage: err?.errMsg || 'TapTap login failed',
+            });
+          },
+        });
+      } catch (err) {
+        settle({
+          loggedIn: false,
+          errorMessage: err instanceof Error ? err.message : 'TapTap login error',
+        });
+      }
+    });
+  };
+
   return {
     env: 'taptap',
 
+    async ensureLogin(): Promise<PlatformLoginResult> {
+      const checkSessionFn =
+        typeof window !== 'undefined' ? window.tap?.checkSession : undefined;
+      if (typeof checkSessionFn !== 'function') {
+        return invokeTapLogin();
+      }
+
+      const hasSession = await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+
+        try {
+          checkSessionFn({
+            success: () => settle(true),
+            fail: () => settle(false),
+          });
+        } catch {
+          settle(false);
+        }
+      });
+
+      if (hasSession) {
+        return { loggedIn: true, reusedSession: true };
+      }
+      return invokeTapLogin();
+    },
+
     async showRewardedAd(_placement: AdPlacement): Promise<RewardedAdResult> {
-      const ad = getOrCreateTapRewardedAd();
+      const ad = getOrCreateRewardedAd();
       if (!ad) {
         return {
           rewarded: false,
@@ -118,10 +278,7 @@ export function createTapTapAdapter(): PlatformBridge {
           finish({
             rewarded: false,
             errorCode: code,
-            errorMessage:
-              code === 1004
-                ? '暂无合适广告填充，请稍后再试'
-                : err?.errMsg || '广告加载失败，已平滑跳过',
+            errorMessage: formatAdErrorMessage(code, err?.errMsg),
           });
         };
 
@@ -136,10 +293,11 @@ export function createTapTapAdapter(): PlatformBridge {
               finish({
                 rewarded: false,
                 errorCode: code,
-                errorMessage:
-                  code === 1004
-                    ? '暂无合适广告填充，请稍后再试'
-                    : '激励视频加载超时，请稍后再试',
+                errorMessage: formatAdErrorMessage(
+                  code,
+                  err?.errMsg,
+                  '激励视频加载超时，请稍后再试',
+                ),
               });
             });
         });
@@ -167,27 +325,117 @@ export function createTapTapAdapter(): PlatformBridge {
     },
 
     async submitLeaderboardScore(score: number): Promise<boolean> {
-      try {
-        const manager = window.tap?.getLeaderboardManager?.();
-        if (!manager) return false;
-        await manager.submitScores({
-          scores: [{ leaderboardId: TAPTAP_LEADERBOARD_ID, score }],
-        });
-        return true;
-      } catch {
-        return false;
-      }
+      if (!leaderboardId) return false;
+      const manager = typeof window !== 'undefined' ? window.tap?.getLeaderboardManager?.() : undefined;
+      if (!manager) return false;
+
+      const normalizedScore = Math.max(0, Math.round(score));
+
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+
+        try {
+          const maybePromise = manager.submitScores({
+            scores: [{ leaderboardId, score: normalizedScore }],
+            callback: {
+              onSuccess: () => settle(true),
+              onFailure: () => settle(false),
+            },
+          });
+          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+            (maybePromise as Promise<unknown>).catch(() => settle(false));
+          }
+        } catch {
+          settle(false);
+        }
+      });
     },
 
     async openLeaderboard(): Promise<boolean> {
+      if (!leaderboardId) return false;
+      const manager = typeof window !== 'undefined' ? window.tap?.getLeaderboardManager?.() : undefined;
+      if (!manager) return false;
+
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+
+        try {
+          const maybePromise = manager.openLeaderboard({
+            leaderboardId,
+            callback: {
+              onSuccess: () => settle(true),
+              onFailure: () => settle(false),
+            },
+          });
+          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+            (maybePromise as Promise<unknown>).catch(() => settle(false));
+          }
+        } catch {
+          settle(false);
+        }
+      });
+    },
+
+    async requestReview(): Promise<boolean> {
+      if (reviewRequested) return false;
+      const requestFn = typeof window !== 'undefined' ? window.tap?.requestReview : undefined;
+      if (typeof requestFn !== 'function') return false;
+
+      reviewRequested = true;
+
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const settle = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+
+        try {
+          const maybePromise = requestFn({
+            success: () => settle(true),
+            fail: () => settle(false),
+          });
+          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+            (maybePromise as Promise<unknown>).catch(() => settle(false));
+          }
+        } catch {
+          settle(false);
+        }
+      });
+    },
+
+    getCapsuleSafeInsets(): CapsuleSafeInsets {
       try {
-        const manager = window.tap?.getLeaderboardManager?.();
-        if (!manager) return false;
-        await manager.openLeaderboard({ leaderboardId: TAPTAP_LEADERBOARD_ID });
-        return true;
+        const rect =
+          typeof window !== 'undefined'
+            ? window.tap?.getMenuButtonBoundingClientRect?.()
+            : undefined;
+        if (rect && typeof rect.bottom === 'number' && Number.isFinite(rect.bottom) && rect.bottom > 0) {
+          const topPx = Math.ceil(rect.bottom + 8);
+          const rightPx =
+            typeof rect.left === 'number' &&
+            Number.isFinite(rect.left) &&
+            typeof window !== 'undefined' &&
+            window.innerWidth > rect.left
+              ? Math.ceil(window.innerWidth - rect.left + 10)
+              : 108;
+          return { topPx, rightPx };
+        }
       } catch {
-        return false;
+        // Fallback to conservative default clearance
       }
+      return { topPx: 44, rightPx: 108 };
     },
   };
 }

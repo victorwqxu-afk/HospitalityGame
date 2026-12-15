@@ -4,9 +4,10 @@ import { App } from './App';
 import './styles/theme.css';
 import './styles/layout.css';
 import './styles/stage.css';
+import './styles/mobile.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <App layoutMode="auto" />
   </StrictMode>,
 );

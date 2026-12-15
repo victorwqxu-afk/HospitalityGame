@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "pack:taptap": "npm run build && node scripts/pack-taptap.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "sim": "tsx scripts/simulate.ts"
