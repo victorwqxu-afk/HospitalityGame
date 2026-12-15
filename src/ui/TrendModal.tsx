@@ -57,44 +57,79 @@ export function TrendModal({ state, onClose }: TrendModalProps) {
           <div className="kicker">
             {lang === 'en' ? `Quarter ${state.quarter} Key Dates` : `第 ${state.quarter} 季度关键节点`}
           </div>
-          <div className="forecast-row">
-            <span>
-              {lang === 'en'
-                ? `Cycle D10 Bill (¥${currentBill.toLocaleString()})`
-                : `周期 D10 刚性账单 (¥${currentBill.toLocaleString()})`}
-            </span>
-            <span className={`pill ${cycleDay > 10 ? '' : billReady ? 'lime' : 'amber'}`}>
-              {cycleDay > 10
-                ? lang === 'en'
-                  ? 'Cleared'
-                  : '已过关'
-                : billReady
-                  ? lang === 'en'
-                    ? 'Ready ✓'
-                    : '现金充足 ✓'
-                  : `-${(currentBill - state.cash).toLocaleString()}`}
-            </span>
-          </div>
-          <div className="forecast-row">
-            <span>
-              {lang === 'en'
-                ? `Cycle D20 Bill (¥${currentBill.toLocaleString()})`
-                : `周期 D20 设备与税费账单`}
-            </span>
-            <span className={`pill ${cycleDay > 20 ? '' : billReady ? 'lime' : 'amber'}`}>
-              {cycleDay > 20
-                ? lang === 'en'
-                  ? 'Cleared'
-                  : '已结算'
-                : billReady
-                  ? lang === 'en'
-                    ? 'Ready ✓'
-                    : '现金充足 ✓'
-                  : lang === 'en'
-                    ? 'Build Cash'
-                    : '需留备款'}
-            </span>
-          </div>
+          {state.isEndless ? (
+            <>
+              <div className="forecast-row">
+                <span>{lang === 'en' ? 'Cycle D10 Quarterly Exam' : '周期 D10 季度大考节点'}</span>
+                <span className={`pill ${cycleDay > 10 ? 'lime' : cycleDay === 10 ? 'amber' : 'cyan'}`}>
+                  {cycleDay > 10
+                    ? lang === 'en'
+                      ? 'Cleared ✓'
+                      : '已考核 ✓'
+                    : cycleDay === 10
+                      ? lang === 'en'
+                        ? 'Today 🔥'
+                        : '今日大考 🔥'
+                      : `D-${10 - cycleDay}`}
+                </span>
+              </div>
+              <div className="forecast-row">
+                <span>{lang === 'en' ? 'Cycle D20 Quarterly Exam' : '周期 D20 季度大考节点'}</span>
+                <span className={`pill ${cycleDay > 20 ? 'lime' : cycleDay === 20 ? 'amber' : 'cyan'}`}>
+                  {cycleDay > 20
+                    ? lang === 'en'
+                      ? 'Cleared ✓'
+                      : '已考核 ✓'
+                    : cycleDay === 20
+                      ? lang === 'en'
+                        ? 'Today 🔥'
+                        : '今日大考 🔥'
+                      : `D-${20 - cycleDay}`}
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="forecast-row">
+                <span>
+                  {lang === 'en'
+                    ? `Cycle D10 Bill (¥${currentBill.toLocaleString()})`
+                    : `周期 D10 刚性账单 (¥${currentBill.toLocaleString()})`}
+                </span>
+                <span className={`pill ${cycleDay > 10 ? '' : billReady ? 'lime' : 'amber'}`}>
+                  {cycleDay > 10
+                    ? lang === 'en'
+                      ? 'Cleared'
+                      : '已过关'
+                    : billReady
+                      ? lang === 'en'
+                        ? 'Ready ✓'
+                        : '现金充足 ✓'
+                      : `-${(currentBill - state.cash).toLocaleString()}`}
+                </span>
+              </div>
+              <div className="forecast-row">
+                <span>
+                  {lang === 'en'
+                    ? `Cycle D20 Bill (¥${currentBill.toLocaleString()})`
+                    : `周期 D20 设备与税费账单`}
+                </span>
+                <span className={`pill ${cycleDay > 20 ? '' : billReady ? 'lime' : 'amber'}`}>
+                  {cycleDay > 20
+                    ? lang === 'en'
+                      ? 'Cleared'
+                      : '已结算'
+                    : billReady
+                      ? lang === 'en'
+                        ? 'Ready ✓'
+                        : '现金充足 ✓'
+                      : lang === 'en'
+                        ? 'Build Cash'
+                        : '需留备款'}
+                </span>
+              </div>
+            </>
+          )}
           <div className="forecast-row">
             <span>{lang === 'en' ? 'Cycle D25–27 Mega Peak' : '周期 D25~27 超级旺季窗口'}</span>
             <span className="pill cyan">

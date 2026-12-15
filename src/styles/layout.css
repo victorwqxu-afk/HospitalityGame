@@ -295,6 +295,12 @@
   background: linear-gradient(180deg, #fef2f2 0%, #ffffff 100%);
 }
 
+.glass-card.gold-exam-edge {
+  border-color: rgba(217, 119, 6, 0.58);
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 100%);
+  box-shadow: 0 4px 16px rgba(217, 119, 6, 0.12);
+}
+
 .card-row-between {
   display: flex;
   align-items: center;
@@ -341,6 +347,24 @@
   background: var(--cyan-soft);
   border-color: rgba(2, 132, 199, 0.28);
   color: #0369a1;
+}
+
+.pill.sky {
+  background: #e0f2fe;
+  border-color: rgba(14, 165, 233, 0.38);
+  color: #0369a1;
+}
+
+.pill.purple {
+  background: #f3e8ff;
+  border-color: rgba(124, 58, 237, 0.34);
+  color: #6d28d9;
+}
+
+.pill.gold-exam {
+  background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #92400e;
 }
 
 .pill.coral {
@@ -1395,4 +1419,140 @@
     padding: 0 2px 4px;
     gap: 7px;
   }
+}
+
+/* Endless V1 Top HUD Tooltips */
+.hud-tooltip-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.hud-policy-pill {
+  display: inline-block;
+  max-width: 185px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  cursor: help;
+}
+
+.hud-tooltip-trigger .pill {
+  cursor: help;
+}
+
+.hud-tooltip-card {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 80;
+  width: min(290px, 82vw);
+  background: #ffffff;
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  box-shadow: 0 12px 28px rgba(15, 36, 66, 0.22);
+  pointer-events: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hud-tooltip-trigger:hover .hud-tooltip-card,
+.hud-tooltip-trigger:focus-within .hud-tooltip-card {
+  display: flex;
+}
+
+.hud-tooltip-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.hud-tooltip-text {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.hud-tooltip-meta {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #1d4ed8;
+  background: #eff6ff;
+  border-radius: var(--radius-sm);
+  padding: 3px 6px;
+}
+
+/* Endless V1 Quarter Transition Modal (Fits cleanly in 1280x720) */
+.modal-card.quarter-transition-modal {
+  max-width: 860px;
+  max-height: calc(100dvh - 28px);
+  overflow-y: auto;
+  padding: 15px 17px;
+  gap: 10px;
+}
+
+.macro-cycle-hero {
+  background: linear-gradient(135deg, #f0f9ff 0%, #eff6ff 100%);
+  border: 1px solid rgba(2, 132, 199, 0.34);
+  border-radius: var(--radius-lg);
+  padding: 10px 13px;
+}
+
+.macro-rule-callout {
+  font-size: 12px;
+  font-weight: 800;
+  color: #0c4a6e;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(14, 165, 233, 0.28);
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  line-height: 1.4;
+}
+
+.policy-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.policy-card {
+  text-align: left;
+  background: #ffffff;
+  border: 1.5px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+  box-shadow: 0 2px 8px rgba(15, 42, 86, 0.04);
+}
+
+.policy-card:hover {
+  border-color: #7c3aed;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(109, 40, 217, 0.1);
+}
+
+.policy-card.selected {
+  border-color: #6d28d9;
+  background: linear-gradient(180deg, #faf5ff 0%, #ffffff 100%);
+  box-shadow: 0 0 0 2px rgba(124, 58, 237, 0.18), 0 8px 18px rgba(109, 40, 217, 0.14);
+}
+
+.policy-card-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.policy-card-desc {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.42;
 }

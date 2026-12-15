@@ -148,9 +148,11 @@
 }
 
 .layout-mobile .hud-scenario-pill {
-  max-width: 138px;
+  display: inline-block;
+  max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 .layout-mobile .hud-metrics-4 {
@@ -211,4 +213,22 @@
 
 .layout-mobile .review-row .preset-btn {
   align-self: flex-end;
+}
+
+.layout-mobile .hud-policy-pill {
+  max-width: 168px;
+}
+
+.layout-mobile .hud-tooltip-trigger .hud-tooltip-card {
+  width: min(260px, 78vw);
+}
+
+.layout-mobile .modal-card.quarter-transition-modal {
+  padding: 13px 12px;
+  max-height: calc(100dvh - 20px);
+}
+
+.layout-mobile .policy-cards-grid {
+  grid-template-columns: 1fr;
+  gap: 8px;
 }

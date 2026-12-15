@@ -1,5 +1,5 @@
 import { PERSONAS, type PersonaId } from '../data/personas';
-import { SCENARIOS, type ScenarioId } from '../data/scenarios';
+import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
 import { generateQuarterSchedule } from './calendar';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
@@ -29,6 +29,13 @@ import {
   roundRating,
   simulateDaySettlement,
 } from './economy';
+import {
+  getEndlessMilestoneById,
+  getPolicyCardById,
+  pickNextMacroCycle,
+  pickQuarterPolicyCards,
+  resolveMilestoneChoice,
+} from './endlessSystem';
 import { pickDailyEvent, resolveEventChoice } from './events';
 import {
   BRANCH_TIERS,
@@ -83,6 +90,7 @@ export type GameAction =
   | { type: 'TAKE_BRIDGE_LOAN' }
   | { type: 'ADVANCE_NEXT_DAY' }
   | { type: 'ENTER_ENDLESS_MODE' }
+  | { type: 'SELECT_QUARTER_POLICY_CARD'; cardId: string }
   | { type: 'RETIRE_ENDLESS' }
   | { type: 'DISMISS_QUARTER_BRIEFING' }
   | { type: 'RESET_TO_TITLE' };
@@ -105,6 +113,13 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
         ? Math.min(availableRooms, Math.round(state.memberPool * 0.2))
         : 0;
     otaQuota = Math.max(0, availableRooms - reservedForMembers);
+    if (state.otaQuotaCommitment && state.day <= state.otaQuotaCommitment.endDay) {
+      const committedMin = Math.min(
+        availableRooms,
+        Math.ceil(availableRooms * state.otaQuotaCommitment.minOtaRatio),
+      );
+      otaQuota = Math.max(otaQuota, committedMin);
+    }
   }
 
   return {
@@ -185,6 +200,15 @@ export function createInitialGameState(
     accountsReceivable: [],
     deferredBills: [],
     pendingQuarterBriefing: null,
+    activeMacroCycleId: null,
+    lastMacroCycleId: null,
+    activePolicyCardId: null,
+    policyCardOptions: [],
+    memberCashflowFreezeDaysLeft: 0,
+    usedMilestoneIdsThisQuarter: [],
+    deferredCashQueue: [],
+    otaQuotaCommitment: null,
+    morningAlerts: [],
     bridgeLoan: null,
     usedEventIds: [],
     currentDecision: {
@@ -263,6 +287,62 @@ function buildQuarterBriefing(
     inflationMultiplier: nextInflationMult,
     billInflationMultiplier: nextBillMult,
     demandPressurePenalty: (nextQuarter - 1) * ENDLESS_QUARTER_DEMAND_PRESSURE,
+  };
+}
+
+function prepareQuarterTransition(
+  baseState: GameState,
+  nextDay: number,
+  nextQuarter: number,
+  nextSchedule: GameState['schedule'],
+  nextBuffs: ActiveBuff[],
+  nextModifiers: ActiveModifier[],
+  extraOverrides: Partial<GameState> = {},
+): GameState {
+  const nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+  const nextBillInflation = Number(
+    Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4),
+  );
+  const briefing = buildQuarterBriefing(
+    baseState,
+    nextQuarter,
+    nextDay,
+    nextInflation,
+    nextBillInflation,
+  );
+  const prevCycleId = baseState.activeMacroCycleId ?? baseState.lastMacroCycleId ?? null;
+  const cyclePick = pickNextMacroCycle(baseState.rngState, prevCycleId);
+  const cardsPick = pickQuarterPolicyCards(cyclePick.rngState, 3);
+
+  const nextState: GameState = {
+    ...baseState,
+    ...extraOverrides,
+    phase: 'quarter_start',
+    isEndless: true,
+    day: nextDay,
+    quarter: nextQuarter,
+    rngState: cardsPick.rngState,
+    inflationMultiplier: nextInflation,
+    billInflationMultiplier: nextBillInflation,
+    schedule: nextSchedule,
+    activeBuffs: nextBuffs,
+    activeModifiers: nextModifiers,
+    pendingQuarterBriefing: briefing,
+    lastMacroCycleId: prevCycleId,
+    activeMacroCycleId: cyclePick.cycle.id,
+    activePolicyCardId: null,
+    policyCardOptions: cardsPick.cardIds,
+    usedMilestoneIdsThisQuarter: [],
+    currentEvent: null,
+    lastEventResolution: null,
+    marketingUsedToday: null,
+    repliedReviewIndices: [],
+    maintenanceUsedToday: false,
+  };
+
+  return {
+    ...nextState,
+    currentDecision: computeDefaultDecisionForDay(nextState),
   };
 }
 
@@ -351,7 +431,14 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (state.phase !== 'morning' && state.phase !== 'decision') return state;
       const picked = pickDailyEvent(state);
       const event: GameEvent = picked.event;
-      const isMilestone = Boolean(event.milestoneId);
+      const isRegularMilestone = Boolean(event.milestoneId);
+      const isEndlessMilestone = Boolean(event.isEndlessMilestone);
+      const milestoneKey = event.endlessMilestoneId ?? event.id;
+      const nextUsedMilestones = isEndlessMilestone
+        ? (state.usedMilestoneIdsThisQuarter ?? []).includes(milestoneKey)
+          ? (state.usedMilestoneIdsThisQuarter ?? [])
+          : [...(state.usedMilestoneIdsThisQuarter ?? []), milestoneKey]
+        : (state.usedMilestoneIdsThisQuarter ?? []);
 
       return {
         ...state,
@@ -359,9 +446,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         rngState: picked.rngState,
         currentEvent: event,
         lastEventResolution: null,
-        usedEventIds: isMilestone
-          ? state.usedEventIds
-          : [...state.usedEventIds, event.id],
+        morningAlerts: [],
+        usedMilestoneIdsThisQuarter: nextUsedMilestones,
+        usedEventIds:
+          isRegularMilestone || isEndlessMilestone
+            ? state.usedEventIds
+            : [...state.usedEventIds, event.id],
       };
     }
 
@@ -370,13 +460,54 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const choice = state.currentEvent.choices.find((c) => c.id === action.choiceId);
       if (!choice) return state;
 
-      const resolved = resolveEventChoice(
-        state,
-        state.currentDecision,
-        state.currentEvent,
-        choice,
-        action.usedAd,
+      // Enforce active OTA quota commitment (prior to applying today's milestone outcome)
+      let otaCommitmentPenalty = 0;
+      let nextOtaQuotaCommitment = state.otaQuotaCommitment ?? null;
+      const activeCommit = state.otaQuotaCommitment;
+      if (activeCommit && state.day <= activeCommit.endDay && !isOtaLocked(state)) {
+        const preBuff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
+        const availBefore = Math.max(0, getTotalRooms(state) - preBuff.unavailableRooms);
+        if (
+          availBefore > 0 &&
+          state.currentDecision.otaQuota / availBefore + 1e-9 < activeCommit.minOtaRatio
+        ) {
+          otaCommitmentPenalty = activeCommit.penaltyCash;
+          nextOtaQuotaCommitment = null;
+        }
+      }
+
+      const isEndlessMilestone = Boolean(
+        state.currentEvent.isEndlessMilestone && state.currentEvent.endlessMilestoneId,
       );
+      const endlessMilestoneRaw = isEndlessMilestone
+        ? getEndlessMilestoneById(state.currentEvent.endlessMilestoneId)
+        : null;
+
+      let resolved: ReturnType<typeof resolveEventChoice>;
+      let newDeferredCash: GameState['deferredCashQueue'][number] | undefined;
+
+      if (endlessMilestoneRaw) {
+        const mRes = resolveMilestoneChoice(state, endlessMilestoneRaw, action.choiceId);
+        newDeferredCash = mRes.newDeferredCash;
+        if (mRes.newOtaQuotaCommitment) {
+          nextOtaQuotaCommitment = mRes.newOtaQuotaCommitment;
+        }
+        resolved = {
+          resolution: mRes.resolution,
+          dayEffects: mRes.dayEffects,
+          newModifiers: mRes.newModifiers,
+          consumedOtaImmunity: false,
+          rngState: mRes.rngState,
+        };
+      } else {
+        resolved = resolveEventChoice(
+          state,
+          state.currentDecision,
+          state.currentEvent,
+          choice,
+          action.usedAd,
+        );
+      }
 
       let nextSchedule = state.schedule;
       if (resolved.setNextDayCondition && state.day < state.schedule.length) {
@@ -427,6 +558,11 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         remainingDeferredBills.push(resolved.newDeferredBill);
       }
 
+      const nextDeferredCashQueue = [...(state.deferredCashQueue ?? [])];
+      if (newDeferredCash) {
+        nextDeferredCashQueue.push(newDeferredCash);
+      }
+
       let nextModifiers = [...(state.activeModifiers ?? [])];
       for (const mod of resolved.newModifiers) {
         nextModifiers = mergeOrPushModifier(nextModifiers, {
@@ -447,6 +583,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           loanRepaidAmount,
           receivableCollectedAmount,
           deferredBillPaidAmount,
+          otaCommitmentPenalty,
         },
       );
 
@@ -484,6 +621,8 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         bridgeLoan: nextLoan,
         accountsReceivable: remainingReceivables,
         deferredBills: remainingDeferredBills,
+        deferredCashQueue: nextDeferredCashQueue,
+        otaQuotaCommitment: nextOtaQuotaCommitment,
         activeBuffs: nextActiveBuffs,
         activeModifiers: nextModifiers,
         lastEventResolution: resolved.resolution,
@@ -709,8 +848,6 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
       const nextDay = MAX_DAYS + 1; // Day 31
       const nextQuarter = 2;
-      const nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
-      const nextBillInflation = Number(Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4));
 
       const nextBuffs = state.activeBuffs
         .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
@@ -725,31 +862,36 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         schedule = [...schedule, ...q2.schedule];
       }
 
-      const briefing = buildQuarterBriefing(
+      return prepareQuarterTransition(
         state,
-        nextQuarter,
         nextDay,
-        nextInflation,
-        nextBillInflation,
+        nextQuarter,
+        schedule,
+        nextBuffs,
+        nextModifiers,
+        { morningAlerts: [] },
       );
+    }
+
+    case 'SELECT_QUARTER_POLICY_CARD': {
+      if (state.phase !== 'quarter_start') return state;
+      if (!(state.policyCardOptions ?? []).includes(action.cardId)) return state;
+      const card = getPolicyCardById(action.cardId);
+      if (!card) return state;
+
+      const instantCash = card.effects.instantCash ?? 0;
+      const freezeDays = card.effects.memberCashflowFreezeDays ?? 0;
+      const nextCash = Math.round(state.cash + instantCash);
 
       const nextState: GameState = {
         ...state,
         phase: 'morning',
-        isEndless: true,
-        day: nextDay,
-        quarter: nextQuarter,
-        inflationMultiplier: nextInflation,
-        billInflationMultiplier: nextBillInflation,
-        schedule,
-        activeBuffs: nextBuffs,
-        activeModifiers: nextModifiers,
-        pendingQuarterBriefing: briefing,
-        currentEvent: null,
-        lastEventResolution: null,
-        marketingUsedToday: null,
-        repliedReviewIndices: [],
-        maintenanceUsedToday: false,
+        cash: nextCash,
+        activePolicyCardId: card.id,
+        policyCardOptions: [],
+        memberCashflowFreezeDaysLeft: (state.memberCashflowFreezeDaysLeft ?? 0) + freezeDays,
+        pendingQuarterBriefing: null,
+        pendingBankruptcy: nextCash < 0,
       };
 
       return {
@@ -805,6 +947,63 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         nextSchedule = [...nextSchedule, ...added.schedule];
       }
 
+      // Daily countdown for prepaid member cashflow freeze
+      const prevFreezeDays = state.memberCashflowFreezeDaysLeft ?? 0;
+      const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
+
+      // Morning notifications & deferred cash settlements landing on nextDay
+      const morningAlerts: LocalizedText[] = [];
+      let settledDeferredCash = 0;
+      const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
+        if (item.dueDay <= nextDay) {
+          settledDeferredCash += item.amount;
+          const absFmt = Math.abs(item.amount).toLocaleString();
+          morningAlerts.push({
+            zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+            en: `${item.amount >= 0 ? '💰 Scheduled Credit' : '🏦 Scheduled Debit'} (${item.labelI18n?.en ?? item.label ?? `D${nextDay}`}): ${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+          });
+          return false;
+        }
+        return true;
+      });
+      const nextCash = Math.round(state.cash + settledDeferredCash);
+
+      if (prevFreezeDays > 0 && nextFreezeDays === 0) {
+        morningAlerts.push({
+          zh: '💳 会员储值卡冻结期结束：今日起自有会员住店恢复正常现金入账！',
+          en: '💳 Prepaid Card freeze ended: direct member stays yield full cash again today!',
+        });
+      }
+
+      let nextOtaCommitment = state.otaQuotaCommitment ?? null;
+      if (nextOtaCommitment && nextDay > nextOtaCommitment.endDay) {
+        nextOtaCommitment = null;
+        morningAlerts.push({
+          zh: '🤝 OTA 季度房源保底对赌期顺利履约结束，今日起恢复全部控房自由！',
+          en: '🤝 OTA quota guarantee period completed cleanly—full room allocation freedom restored!',
+        });
+      }
+
+      const isEndlessQuarterBoundary = state.isEndless && (nextDay - 1) % 30 === 0;
+      if (isEndlessQuarterBoundary) {
+        return prepareQuarterTransition(
+          state,
+          nextDay,
+          nextQuarter,
+          nextSchedule,
+          nextBuffs,
+          nextModifiers,
+          {
+            cash: nextCash,
+            memberCashflowFreezeDaysLeft: nextFreezeDays,
+            deferredCashQueue: remainingDeferredCash,
+            otaQuotaCommitment: nextOtaCommitment,
+            morningAlerts,
+            pendingBankruptcy: false,
+          },
+        );
+      }
+
       let nextInflation = state.inflationMultiplier ?? 1;
       let nextBillInflation = state.billInflationMultiplier ?? 1;
       let pendingBriefing = state.pendingQuarterBriefing;
@@ -826,12 +1025,18 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         phase: 'morning',
         day: nextDay,
         quarter: nextQuarter,
+        cash: nextCash,
         inflationMultiplier: nextInflation,
         billInflationMultiplier: nextBillInflation,
         schedule: nextSchedule,
         activeBuffs: nextBuffs,
         activeModifiers: nextModifiers,
         pendingQuarterBriefing: pendingBriefing,
+        memberCashflowFreezeDaysLeft: nextFreezeDays,
+        deferredCashQueue: remainingDeferredCash,
+        otaQuotaCommitment: nextOtaCommitment,
+        morningAlerts,
+        pendingBankruptcy: nextCash < 0,
         currentEvent: null,
         lastEventResolution: null,
         marketingUsedToday: null,

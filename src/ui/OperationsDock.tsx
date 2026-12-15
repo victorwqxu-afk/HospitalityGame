@@ -37,6 +37,14 @@ export function OperationsDock({
     MILESTONE_INFO.quarter_festival,
   ].find((ms) => ms.day >= cycleDay && ms.day - cycleDay <= 2);
 
+  const upcomingLabel = upcomingMilestone
+    ? state.isEndless && upcomingMilestone.day === 10
+      ? pickText(UI_TEXT.endlessExam10Short, lang)
+      : state.isEndless && upcomingMilestone.day === 20
+        ? pickText(UI_TEXT.endlessExam20Short, lang)
+        : pickText(upcomingMilestone.shortLabel, lang)
+    : null;
+
   const riskPillClass =
     preview.risk.level === 'gouge'
       ? 'coral'
@@ -74,15 +82,35 @@ export function OperationsDock({
 
   return (
     <section className="dock-body phase-enter" aria-label={lang === 'en' ? 'Operations Console' : '今日经营控制台'}>
+      {/* Endless Morning Alerts (Deferred Cash Due / Freeze End / Commitment Completion) */}
+      {(state.morningAlerts ?? []).length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          {(state.morningAlerts ?? []).map((alert, idx) => {
+            const text = pickText(alert, lang);
+            const isDebit = text.includes(' -¥') || text.includes('扣款') || text.includes('Debit');
+            return (
+              <div
+                key={idx}
+                id={`morning-alert-${idx}`}
+                className={`pill ${isDebit ? 'coral' : 'amber'}`}
+                style={{ whiteSpace: 'normal', lineHeight: 1.4, padding: '5px 8px' }}
+              >
+                {text}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Milestone & Morning Briefing Chip */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
         <span className="pill" style={{ whiteSpace: 'normal', lineHeight: 1.35 }}>
           📰 {pickText(schedule.morningHeadlineI18n, lang)}
         </span>
-        {upcomingMilestone && (
+        {upcomingMilestone && upcomingLabel && (
           <span className="pill amber">
             {upcomingMilestone.day === cycleDay ? '🚨 ' : `⏳ D${state.day + (upcomingMilestone.day - cycleDay)} `}
-            {pickText(upcomingMilestone.shortLabel, lang)}
+            {upcomingLabel}
           </span>
         )}
       </div>
@@ -246,6 +274,31 @@ export function OperationsDock({
             🏢 {pickText(UI_TEXT.tycoonOtaNotice, lang)}
           </div>
         )}
+
+        {!preview.otaLocked &&
+          state.otaQuotaCommitment &&
+          state.day <= state.otaQuotaCommitment.endDay &&
+          (() => {
+            const minRooms = Math.ceil(
+              preview.availableRooms * state.otaQuotaCommitment.minOtaRatio,
+            );
+            const isBreach = preview.otaCap < minRooms;
+            return (
+              <div
+                id="ota-commitment-notice"
+                className={`pill ${isBreach ? 'coral' : 'amber'}`}
+                style={{ whiteSpace: 'normal', lineHeight: 1.35 }}
+              >
+                {isBreach
+                  ? lang === 'en'
+                    ? `⚠️ Below guaranteed OTA share (${minRooms} rooms)! Opening now will pay ¥${state.otaQuotaCommitment.penaltyCash.toLocaleString()} penalty.`
+                    : `⚠️ 当前 OTA 配额低于保底要求（需 ≥${minRooms} 间），开店将赔付 ¥${state.otaQuotaCommitment.penaltyCash.toLocaleString()} 违约金！`
+                  : lang === 'en'
+                    ? `🤝 Active OTA Commitment: Keep OTA ≥ ${minRooms} rooms through D${state.otaQuotaCommitment.endDay}`
+                    : `🤝 平台对赌协议中：须保持 OTA ≥ ${minRooms} 间（至 D${state.otaQuotaCommitment.endDay}）`}
+              </div>
+            );
+          })()}
 
         <div className="slider-row">
           <button

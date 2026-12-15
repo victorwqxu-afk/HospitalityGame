@@ -30,6 +30,12 @@ export function EventPhase({
 }: EventPhaseProps) {
   const lang = useMetaStore((s) => s.language);
   const cat = CATEGORY_BADGES[event.category];
+  const isEndlessExam = Boolean(event.isEndlessMilestone && event.categoryBadgeI18n);
+  const badgeClass = isEndlessExam ? 'gold-exam' : cat.className;
+  const badgeLabel = isEndlessExam
+    ? `🏆 ${pickText(event.categoryBadgeI18n!, lang)}`
+    : pickText(cat.label, lang);
+  const cardClass = isEndlessExam ? 'gold-exam-edge' : cat.cardClass;
   const eventTitle = event.titleI18n ? pickText(event.titleI18n, lang) : event.title;
   const eventStory = event.storyI18n ? pickText(event.storyI18n, lang) : event.story;
 
@@ -43,9 +49,14 @@ export function EventPhase({
 
     return (
       <section className="dock-body phase-enter">
-        <article className={`glass-card ${cat.cardClass}`}>
+        <article className={`glass-card ${cardClass}`}>
           <div className="card-row-between" style={{ marginBottom: '6px' }}>
-            <span className="pill lime">{pickText(UI_TEXT.eventOutcomeHeading, lang)}</span>
+            <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="pill lime">{pickText(UI_TEXT.eventOutcomeHeading, lang)}</span>
+              {isEndlessExam && (
+                <span className="pill gold-exam">{badgeLabel}</span>
+              )}
+            </div>
             <span className="tabular" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
               Day {day}
             </span>
@@ -85,8 +96,20 @@ export function EventPhase({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             {resolution.modifierTags.map((tag, idx) => {
               const label = pickText(tag, lang);
-              const isNeg = label.includes(' -') || label.includes('限流') || label.includes('停售') || label.includes('Throttle');
-              const isPos = label.includes(' +') || label.includes('免疫') || label.includes('Immunity') || label.includes('延期') || label.includes('Deferred');
+              const isNeg =
+                label.includes(' -') ||
+                label.includes('限流') ||
+                label.includes('停售') ||
+                label.includes('罚') ||
+                label.includes('penalty') ||
+                label.includes('Throttle') ||
+                label.includes('Closed');
+              const isPos =
+                label.includes(' +') ||
+                label.includes('免疫') ||
+                label.includes('Immunity') ||
+                label.includes('延期') ||
+                label.includes('Deferred');
               return (
                 <span
                   key={idx}
@@ -113,10 +136,12 @@ export function EventPhase({
 
   return (
     <section className="dock-body phase-enter">
-      <article className={`glass-card ${cat.cardClass}`}>
+      <article className={`glass-card ${cardClass}`}>
         <div className="card-row-between" style={{ marginBottom: '6px' }}>
-          <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-            <span className={`pill ${cat.className}`}>{pickText(cat.label, lang)}</span>
+          <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className={`pill ${badgeClass}`} id={isEndlessExam ? 'endless-milestone-badge' : undefined}>
+              {badgeLabel}
+            </span>
             {event.isScenarioExclusive && (
               <span className="pill cyan">
                 {lang === 'en' ? 'Scenario Event' : '剧本专属'}

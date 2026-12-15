@@ -5,6 +5,7 @@ export type Difficulty = 'standard' | 'hard' | 'hell';
 
 export type Phase =
   | 'title'
+  | 'quarter_start'
   | 'morning'
   | 'decision'
   | 'event'
@@ -100,6 +101,7 @@ export interface ActiveModifier {
   otaTrafficMult?: number;
   vcDelta?: number;
   fairPriceMod?: number;
+  otaCommissionDelta?: number;
 }
 
 export interface ReceivableItem {
@@ -114,6 +116,19 @@ export interface DeferredBill {
   label: LocalizedText;
   amount: number;
   dueDay: number;
+}
+
+export interface DeferredCashItem {
+  amount: number;
+  dueDay: number;
+  label?: string;
+  labelI18n?: LocalizedText;
+}
+
+export interface OtaQuotaCommitment {
+  minOtaRatio: number;
+  endDay: number;
+  penaltyCash: number;
 }
 
 export interface QuarterBriefing {
@@ -245,6 +260,9 @@ export interface GameEvent {
   storyI18n?: LocalizedText;
   milestoneId?: MilestoneId;
   isScenarioExclusive?: boolean;
+  isEndlessMilestone?: boolean;
+  categoryBadgeI18n?: LocalizedText;
+  endlessMilestoneId?: 'ota_renewal' | 'surprise_inspection' | 'headhunter_poach' | 'bank_stress_test';
   isEligible?: (state: GameState) => boolean;
   choices: EventChoice[];
 }
@@ -317,6 +335,8 @@ export interface DailyAuditResult {
   memberRevenue: number;
   walkinSold: number;
   walkinRevenue: number;
+  clearanceSold: number;
+  clearanceRevenue: number;
   roomsSold: number;
   occ: number;
   revenue: number;
@@ -324,6 +344,9 @@ export interface DailyAuditResult {
   commissionSavedByMembers: number;
   restaurantProfit: number;
   branchProfit: number;
+  ancillaryProfit: number;
+  memberCashflowFrozen: boolean;
+  otaCommitmentPenalty: number;
   vc: number;
   fc: number;
   operatingProfit: number;
@@ -387,6 +410,15 @@ export interface GameState {
   accountsReceivable: ReceivableItem[];
   deferredBills: DeferredBill[];
   pendingQuarterBriefing: QuarterBriefing | null;
+  activeMacroCycleId: string | null;
+  lastMacroCycleId: string | null;
+  activePolicyCardId: string | null;
+  policyCardOptions: string[];
+  memberCashflowFreezeDaysLeft: number;
+  usedMilestoneIdsThisQuarter: string[];
+  deferredCashQueue: DeferredCashItem[];
+  otaQuotaCommitment: OtaQuotaCommitment | null;
+  morningAlerts: LocalizedText[];
   bridgeLoan: BridgeLoan | null;
   usedEventIds: string[];
   currentDecision: DailyDecision;

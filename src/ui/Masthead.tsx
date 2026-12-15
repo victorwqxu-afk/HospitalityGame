@@ -1,6 +1,7 @@
 import { PERSONAS } from '../data/personas';
 import { SCENARIOS } from '../data/scenarios';
 import { MAX_DAYS } from '../engine/constants';
+import { getMacroCycleById, getPolicyCardById } from '../engine/endlessSystem';
 import { getTotalRooms } from '../engine/expansions';
 import type { GameState } from '../engine/types';
 import { pickText, UI_TEXT } from '../i18n';
@@ -38,6 +39,13 @@ export function Masthead({
     ? pickText(schedule.weekdayLabelI18n, lang)
     : schedule.weekdayLabel;
 
+  const macro = state.isEndless ? getMacroCycleById(state.activeMacroCycleId) : null;
+  const policyCard = state.isEndless ? getPolicyCardById(state.activePolicyCardId) : null;
+  const freezeDaysLeft = state.memberCashflowFreezeDaysLeft ?? 0;
+  const otaCommit = state.otaQuotaCommitment;
+  const commitDaysLeft =
+    otaCommit && state.day <= otaCommit.endDay ? otaCommit.endDay - state.day + 1 : 0;
+
   return (
     <header className="hud-masthead">
       <div className="hud-top-row">
@@ -53,8 +61,79 @@ export function Masthead({
           </span>
           {state.isEndless && (
             <span className="pill amber tabular" title={pickText(UI_TEXT.inflationShort, lang)}>
-              📈 Q{state.quarter} · {pickText(UI_TEXT.inflationShort, lang)} {state.inflationMultiplier.toFixed(2)}x
+              📈 Q{state.quarter} · {state.inflationMultiplier.toFixed(2)}x
             </span>
+          )}
+          {state.isEndless && macro && (
+            <div className="hud-tooltip-trigger">
+              <span
+                id="hud-macro-badge"
+                tabIndex={0}
+                className={`pill ${
+                  macro.id === 'vc_price_war' || macro.id === 'viral_city_boom' ? 'amber' : 'sky'
+                }`}
+              >
+                🌊 {pickText(macro.badge, lang)}
+              </span>
+              <div className="hud-tooltip-card" role="tooltip">
+                <div className="hud-tooltip-title">{pickText(macro.title, lang)}</div>
+                <div className="hud-tooltip-text">{pickText(macro.ruleSummary, lang)}</div>
+                {macro.modifiers.phasedDemand && (
+                  <div className="hud-tooltip-meta">
+                    {cycleDay <= macro.modifiers.phasedDemand.phase1EndDayInQuarter
+                      ? lang === 'en'
+                        ? `Phase 1 (D${cycleDay}/20): 72% Demand`
+                        : `阶段一 (D${cycleDay}/20)：竞品补贴压低需求 (0.72x)`
+                      : lang === 'en'
+                        ? `Phase 2 (D${cycleDay}/30): 155% Demand Surge!`
+                        : `阶段二 (D${cycleDay}/30)：竞品退场，需求暴涨 (1.55x)!`}
+                  </div>
+                )}
+                {macro.modifiers.minConditionForBonus !== undefined && (
+                  <div className="hud-tooltip-meta">
+                    {state.facilityCondition >= macro.modifiers.minConditionForBonus
+                      ? lang === 'en'
+                        ? `✓ Facility ≥${macro.modifiers.minConditionForBonus}%: Bonus Active`
+                        : `✓ 设施 ≥${macro.modifiers.minConditionForBonus}%：免签红利生效中`
+                      : lang === 'en'
+                        ? `⚠ Facility <${macro.modifiers.minConditionForBonus}%: Bonus Paused`
+                        : `⚠ 设施 <${macro.modifiers.minConditionForBonus}%：需先维护才能吃满红利`}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {state.isEndless && policyCard && (
+            <div className="hud-tooltip-trigger">
+              <span id="hud-policy-badge" tabIndex={0} className="pill purple hud-policy-pill">
+                📜 {pickText(policyCard.title, lang)}
+                {freezeDaysLeft > 0 ? ` · ❄️${freezeDaysLeft}d` : ''}
+                {commitDaysLeft > 0 ? ` · 🤝${commitDaysLeft}d` : ''}
+              </span>
+              <div className="hud-tooltip-card" role="tooltip">
+                <div className="hud-tooltip-title">{pickText(policyCard.title, lang)}</div>
+                <div className="hud-tooltip-text" style={{ color: '#047857' }}>
+                  ✓ {pickText(policyCard.proTag, lang)}
+                </div>
+                <div className="hud-tooltip-text" style={{ color: '#b91c1c' }}>
+                  ⚠ {pickText(policyCard.conTag, lang)}
+                </div>
+                {freezeDaysLeft > 0 && (
+                  <div className="hud-tooltip-meta">
+                    {lang === 'en'
+                      ? `❄️ Member Cashflow Freeze: ${freezeDaysLeft} day(s) remaining`
+                      : `❄️ 储值卡会员免现金期：剩余 ${freezeDaysLeft} 天`}
+                  </div>
+                )}
+                {commitDaysLeft > 0 && otaCommit && (
+                  <div className="hud-tooltip-meta">
+                    {lang === 'en'
+                      ? `🤝 OTA Quota ≥${Math.round(otaCommit.minOtaRatio * 100)}%: ${commitDaysLeft} day(s) left (Until D${otaCommit.endDay})`
+                      : `🤝 OTA 配额对赌 ≥${Math.round(otaCommit.minOtaRatio * 100)}%：剩余 ${commitDaysLeft} 天（至 D${otaCommit.endDay}）`}
+                  </div>
+                )}
+              </div>
+            </div>
           )}
           {state.bridgeLoan && (
             <span className="pill amber">
@@ -175,10 +254,10 @@ export function Masthead({
         </div>
         <div className="ribbon-milestones">
           <span className={`ribbon-ms ${cycleDay === 10 ? 'active' : cycleDay > 10 ? 'done' : ''}`}>
-            {pickText(UI_TEXT.cycleMilestone10, lang)}
+            {pickText(state.isEndless ? UI_TEXT.cycleExam10 : UI_TEXT.cycleMilestone10, lang)}
           </span>
           <span className={`ribbon-ms ${cycleDay === 20 ? 'active' : cycleDay > 20 ? 'done' : ''}`}>
-            {pickText(UI_TEXT.cycleMilestone20, lang)}
+            {pickText(state.isEndless ? UI_TEXT.cycleExam20 : UI_TEXT.cycleMilestone20, lang)}
           </span>
           <span
             className={`ribbon-ms ${

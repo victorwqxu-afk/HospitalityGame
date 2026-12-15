@@ -24,7 +24,7 @@ export const MIN_ADR = 120;
 export const MAX_ADR = 1400;
 export const ADR_STEP = 10;
 
-export const ENDLESS_FC_INFLATION_RATE = 1.18;
+export const ENDLESS_FC_INFLATION_RATE = 1.12;
 export const ENDLESS_BILL_INFLATION_RATE = 1.15;
 export const ENDLESS_QUARTER_DEMAND_PRESSURE = 0.04;
 

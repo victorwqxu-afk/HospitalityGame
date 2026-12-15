@@ -134,14 +134,26 @@ export function AuditPhase({
                   🏢 +¥{audit.branchProfit.toLocaleString()}
                 </span>
               )}
+              {audit.ancillaryProfit > 0 && (
+                <span className="pill amber tabular">
+                  💼 +¥{audit.ancillaryProfit.toLocaleString()}
+                </span>
+              )}
+              {audit.clearanceSold > 0 && (
+                <span className="pill cyan tabular">
+                  🌙 +{audit.clearanceSold}
+                </span>
+              )}
             </div>
           </div>
         </div>
 
         {/* Income vs Expense Bar */}
         {(() => {
-          const totalInflow = audit.revenue + audit.restaurantProfit + audit.branchProfit;
-          const totalOutflow = audit.commission + audit.vc + audit.fc;
+          const totalInflow =
+            audit.revenue + audit.restaurantProfit + audit.branchProfit + audit.ancillaryProfit;
+          const totalOutflow =
+            audit.commission + audit.vc + audit.fc + audit.otaCommitmentPenalty;
           const totalFlow = Math.max(1, totalInflow + totalOutflow);
           const inflowPct = Math.round((totalInflow / totalFlow) * 100);
           return (
@@ -193,8 +205,8 @@ export function AuditPhase({
                 <tr>
                   <td>
                     {lang === 'en'
-                      ? `Rooms Sold (Grp ${audit.groupSold} / OTA ${audit.otaSold} / Mem ${audit.memberSold} / Walk ${audit.walkinSold})`
-                      : `售出客房（团${audit.groupSold} / OTA${audit.otaSold} / 会员${audit.memberSold} / 散${audit.walkinSold}）`}
+                      ? `Rooms Sold (Grp ${audit.groupSold} / OTA ${audit.otaSold} / Mem ${audit.memberSold} / Walk ${audit.walkinSold}${audit.clearanceSold > 0 ? ` / Clear ${audit.clearanceSold}` : ''})`
+                      : `售出客房（团${audit.groupSold} / OTA${audit.otaSold} / 会员${audit.memberSold} / 散${audit.walkinSold}${audit.clearanceSold > 0 ? ` / 尾房${audit.clearanceSold}` : ''}）`}
                   </td>
                   <td>
                     {audit.roomsSold}/{audit.totalRooms} ({Math.round(audit.occ * 100)}%)
@@ -203,11 +215,19 @@ export function AuditPhase({
                 <tr>
                   <td>
                     {lang === 'en'
-                      ? `Room Revenue (Saved ¥${audit.commissionSavedByMembers.toLocaleString()} fees)`
-                      : `总房费营收（直订省佣金 ¥${audit.commissionSavedByMembers.toLocaleString()}）`}
+                      ? `Room Revenue (Saved ¥${audit.commissionSavedByMembers.toLocaleString()} fees${audit.memberCashflowFrozen && audit.memberSold > 0 ? ' · Prepaid Mem ¥0' : ''})`
+                      : `总房费营收（直订省佣金 ¥${audit.commissionSavedByMembers.toLocaleString()}${audit.memberCashflowFrozen && audit.memberSold > 0 ? ' · 储值卡冻结会员¥0' : ''}）`}
                   </td>
                   <td style={{ color: 'var(--lime-bright)' }}>+¥{audit.revenue.toLocaleString()}</td>
                 </tr>
+                {audit.clearanceRevenue > 0 && (
+                  <tr>
+                    <td>
+                      ＋ {lang === 'en' ? `Midnight Clearance (${audit.clearanceSold} rooms)` : `午夜盲盒尾房甩卖 (${audit.clearanceSold} 间)`}
+                    </td>
+                    <td style={{ color: '#0369a1' }}>+¥{audit.clearanceRevenue.toLocaleString()}</td>
+                  </tr>
+                )}
                 <tr>
                   <td>
                     － {lang === 'en' ? 'OTA Commission' : 'OTA 抽佣'} ({Math.round(audit.effectiveOtaCommissionRate * 100)}%)
@@ -237,12 +257,28 @@ export function AuditPhase({
                     </td>
                   </tr>
                 )}
+                {audit.ancillaryProfit > 0 && (
+                  <tr>
+                    <td>＋ {lang === 'en' ? 'Ancillary Upsell Profit' : '副业推销净利'}</td>
+                    <td style={{ color: '#b45309' }}>
+                      +¥{audit.ancillaryProfit.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
                 <tr className="ledger-total">
                   <td>{lang === 'en' ? 'Operating Profit' : '营业净利润'}</td>
                   <td style={{ color: audit.operatingProfit >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
                     {audit.operatingProfit >= 0 ? '+' : ''}¥{audit.operatingProfit.toLocaleString()}
                   </td>
                 </tr>
+                {audit.otaCommitmentPenalty > 0 && (
+                  <tr>
+                    <td>{lang === 'en' ? 'OTA Quota Breach Penalty' : 'OTA 保底对赌违约罚金'}</td>
+                    <td style={{ color: 'var(--coral)' }}>
+                      -¥{audit.otaCommitmentPenalty.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
                 {audit.eventCashDelta !== 0 && (
                   <tr>
                     <td>{lang === 'en' ? 'Event / Bill Cash Flow' : '事件 / 账单收支'}</td>

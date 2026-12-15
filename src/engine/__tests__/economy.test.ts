@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ENDLESS_MILESTONE_EVENTS } from '../../data/endlessV1';
 import { PERSONAS } from '../../data/personas';
 import { SCENARIOS } from '../../data/scenarios';
 import { useGameStore } from '../../store/useGameStore';
@@ -19,6 +20,11 @@ import {
   estimateDecisionPreview,
   simulateDaySettlement,
 } from '../economy';
+import {
+  endlessMilestoneToGameEvent,
+  getEndlessDailyModifiers,
+  resolveMilestoneChoice,
+} from '../endlessSystem';
 import { DAILY_EVENTS, pickDailyEvent } from '../events';
 import { getHotelAssetValuation, getNextExpansionOffer, getTotalRooms } from '../expansions';
 import { createInitialGameState, gameReducer } from '../gameReducer';
@@ -233,7 +239,7 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     expect(picked.event.choices[0].riskHint).toBeDefined();
   });
 
-  it('transitions from Day 30 Victory into Endless Inflation Mode (Q2/Q3) cleanly', () => {
+  it('transitions from Day 30 Victory into Endless V1 quarter_start (1.12x inflation, non-repeating macro cycle, 3 policy cards)', () => {
     let s = createInitialGameState(3030, { scenarioId: 'old_town', personaId: 'ota_bd' });
     s = { ...s, phase: 'victory', day: 30, cash: 55000 };
 
@@ -241,25 +247,127 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     expect(s.isEndless).toBe(true);
     expect(s.day).toBe(31);
     expect(s.quarter).toBe(2);
-    expect(s.inflationMultiplier).toBe(1.18);
+    expect(s.phase).toBe('quarter_start');
+    expect(s.inflationMultiplier).toBe(1.12);
     expect(s.billInflationMultiplier).toBe(1.15);
-    expect(s.pendingQuarterBriefing?.quarter).toBe(2);
+    expect(s.activeMacroCycleId).toBeTruthy();
+    expect(new Set(s.policyCardOptions)).toHaveLength(3);
     expect(s.schedule.length).toBeGreaterThanOrEqual(60);
+
+    const q2MacroId = s.activeMacroCycleId!;
+    const pickedCard = s.policyCardOptions.includes('luxury_butler')
+      ? 'luxury_butler'
+      : s.policyCardOptions[0];
+    s = gameReducer(s, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: pickedCard });
+    expect(s.phase).toBe('morning');
+    expect(s.activePolicyCardId).toBe(pickedCard);
+    expect(s.policyCardOptions).toHaveLength(0);
 
     // Base demand incurs Q2 competition penalty (-0.04)
     expect(calculateBaseDemand(4.0, 1.0, 2)).toBeCloseTo(0.61, 6);
 
-    // Q2 Day 31 daily FC is inflated by 1.18x
-    const q2Settle = simulateDaySettlement(s, { adr: 320, otaQuota: 30, acceptGroup: false });
-    expect(q2Settle.audit.fc).toBe(Math.round(SCENARIOS.old_town.dailyFixedCost * 1.18));
+    // Clear macro/card to isolate pure 1.12x FC inflation check
+    const cleanQ2 = { ...s, activeMacroCycleId: null, activePolicyCardId: null };
+    const q2Settle = simulateDaySettlement(cleanQ2, { adr: 320, otaQuota: 30, acceptGroup: false });
+    expect(q2Settle.audit.fc).toBe(Math.round(SCENARIOS.old_town.dailyFixedCost * 1.12));
 
-    // Jump to Day 60 audit -> advance to Day 61 -> Q3 inflation compounds
+    // Jump to Day 60 audit -> advance to Day 61 -> Q3 enters quarter_start with different Macro Cycle
     s = { ...s, day: 60, phase: 'audit', pendingQuarterBriefing: null };
     s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
     expect(s.day).toBe(61);
     expect(s.quarter).toBe(3);
-    expect(s.inflationMultiplier).toBeCloseTo(1.18 * 1.18, 3);
-    expect(s.pendingQuarterBriefing?.quarter).toBe(3);
+    expect(s.phase).toBe('quarter_start');
+    expect(s.inflationMultiplier).toBeCloseTo(1.12 * 1.12, 3);
+    expect(s.activeMacroCycleId).not.toBe(q2MacroId);
+    expect(s.usedMilestoneIdsThisQuarter).toHaveLength(0);
+  });
+
+  it('implements Endless V1 macro cycles, policy cards, midnight clearance, and milestone condition/deferred checks', () => {
+    const base = createInitialGameState(7171, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    const endlessBase = { ...base, isEndless: true, day: 35, quarter: 2, cash: 50000 };
+
+    // 1. Visa-free boom gates +40% direct demand on facilityCondition >= 70
+    const vfPass = getEndlessDailyModifiers({
+      ...endlessBase,
+      activeMacroCycleId: 'visa_free_boom',
+      facilityCondition: 75,
+    });
+    const vfFail = getEndlessDailyModifiers({
+      ...endlessBase,
+      activeMacroCycleId: 'visa_free_boom',
+      facilityCondition: 65,
+    });
+    expect(vfPass.visaFreeBonusActive).toBe(true);
+    expect(vfPass.directDemandMultiplier).toBeCloseTo(1.4, 3);
+    expect(vfFail.visaFreeBonusActive).toBe(false);
+    expect(vfFail.directDemandMultiplier).toBe(1);
+
+    // 2. Antitrust OTA caps commission at 10% even with ota_all_in (+4%)
+    const cappedSettle = simulateDaySettlement(
+      {
+        ...endlessBase,
+        activeMacroCycleId: 'antitrust_ota',
+        activePolicyCardId: 'ota_all_in',
+      },
+      { adr: 300, otaQuota: 30, acceptGroup: false },
+    );
+    expect(cappedSettle.audit.effectiveOtaCommissionRate).toBeCloseTo(0.1, 4);
+
+    // 3. Corp winter low-price bonus triggers <= 85% fair price
+    const cwLow = getEndlessDailyModifiers(
+      { ...endlessBase, activeMacroCycleId: 'corp_winter' },
+      250,
+      300,
+    );
+    expect(cwLow.lowPriceBonusApplied).toBe(true);
+    expect(cwLow.baseDemandDelta).toBeCloseTo(0.15, 3); // -0.1 + 0.25
+
+    // 4. Midnight clearance clears half of unsold rooms + Wolf culture adds ancillary profit
+    const clearSettle = simulateDaySettlement(
+      {
+        ...endlessBase,
+        activePolicyCardId: 'midnight_clearance',
+      },
+      { adr: 500, otaQuota: 0, acceptGroup: false },
+    );
+    expect(clearSettle.audit.clearanceSold).toBeGreaterThan(0);
+    expect(clearSettle.audit.clearanceRevenue).toBeGreaterThan(0);
+
+    const wolfSettle = simulateDaySettlement(
+      {
+        ...endlessBase,
+        activePolicyCardId: 'wolf_culture',
+      },
+      { adr: 300, otaQuota: 30, acceptGroup: false },
+    );
+    expect(wolfSettle.audit.ancillaryProfit).toBe(wolfSettle.audit.roomsSold * 40);
+
+    // 5. Surprise Inspection conditionCheck (facility >= 75 passes, < 75 fails with tempClosedRooms)
+    const inspRaw = ENDLESS_MILESTONE_EVENTS.find((e) => e.id === 'surprise_inspection')!;
+    const inspPass = resolveMilestoneChoice({ ...endlessBase, facilityCondition: 80 }, inspRaw, 'insp_face_it');
+    const inspFail = resolveMilestoneChoice({ ...endlessBase, facilityCondition: 60 }, inspRaw, 'insp_face_it');
+    expect(inspPass.dayEffects.ratingDelta).toBeCloseTo(0.35, 3);
+    expect(inspPass.newModifiers).toHaveLength(0);
+    expect(inspFail.dayEffects.eventCashDelta).toBe(-6500);
+    expect(inspFail.newModifiers[0]?.tempClosedRooms).toBe(8);
+
+    // 6. Legacy v2 endless save migrates cleanly into Endless V1 via sanitizeSavedRun
+    const v2Mock = {
+      ...base,
+      day: 36,
+      quarter: 2,
+      isEndless: true,
+      schedule: [...base.schedule, ...base.schedule],
+    } as Record<string, unknown>;
+    delete v2Mock.activeMacroCycleId;
+    delete v2Mock.policyCardOptions;
+    delete v2Mock.deferredCashQueue;
+    const migrated = sanitizeSavedRun(v2Mock);
+    expect(migrated).not.toBeNull();
+    expect(migrated!.activeMacroCycleId).toBeNull();
+    expect(migrated!.policyCardOptions).toEqual([]);
+    expect(migrated!.deferredCashQueue).toEqual([]);
+    expect(endlessMilestoneToGameEvent(inspRaw).isEndlessMilestone).toBe(true);
   });
 
   it('supports expansions, maintenance, event_result flow, bankruptcy revival, and bridge loans', () => {

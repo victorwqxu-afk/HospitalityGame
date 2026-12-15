@@ -21,6 +21,7 @@ export interface GameStoreState {
   }) => void;
   loadSavedGame: (saved: GameState) => void;
   enterEndlessMode: () => void;
+  selectQuarterPolicyCard: (cardId: string) => void;
   retireEndless: () => void;
   dismissQuarterBriefing: () => void;
   replyGuestReview: (reviewIndex: number) => void;
@@ -61,6 +62,10 @@ export const useGameStore = createStore<GameStoreState>((set) => ({
 
   enterEndlessMode: () => {
     useGameStore.getState().dispatch({ type: 'ENTER_ENDLESS_MODE' });
+  },
+
+  selectQuarterPolicyCard: (cardId) => {
+    useGameStore.getState().dispatch({ type: 'SELECT_QUARTER_POLICY_CARD', cardId });
   },
 
   retireEndless: () => {

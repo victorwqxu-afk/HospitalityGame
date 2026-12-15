@@ -1,10 +1,17 @@
 import { PERSONAS, type PersonaId } from '../data/personas';
-import { SCENARIOS, type ScenarioId } from '../data/scenarios';
-import { INITIAL_FACILITY_CONDITION } from '../engine/constants';
-import type { AdPlacement, GameState, HallOfFameRecord } from '../engine/types';
+import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
+import { ENDLESS_FC_INFLATION_RATE, INITIAL_FACILITY_CONDITION } from '../engine/constants';
+import type {
+  AdPlacement,
+  DeferredCashItem,
+  GameState,
+  HallOfFameRecord,
+  OtaQuotaCommitment,
+} from '../engine/types';
 import type { MockAdRequester, PlatformBridge, RewardedAdResult } from './types';
 
-export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v2';
+export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v3';
+export const LEGACY_RUN_STORAGE_KEYS = ['revpar_tycoon_active_run_v2'] as const;
 export const RECORDS_STORAGE_KEY = 'revpar_tycoon_hall_of_fame_v2';
 
 export function saveLocalRun(state: GameState): void {
@@ -75,8 +82,14 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       ? Math.max(0, Math.min(2, Math.round(parsed.branchCount)))
       : 0;
 
+  const policyCardOptions = Array.isArray(parsed.policyCardOptions)
+    ? parsed.policyCardOptions.filter((id): id is string => typeof id === 'string')
+    : [];
+
   let phase = parsed.phase ?? 'morning';
-  if (phase === 'event' && !parsed.currentEvent) {
+  if (phase === 'quarter_start' && policyCardOptions.length === 0) {
+    phase = 'morning';
+  } else if (phase === 'event' && !parsed.currentEvent) {
     phase = 'decision';
   } else if ((phase === 'audit' || phase === 'event_result') && !parsed.lastAudit) {
     phase = 'morning';
@@ -88,7 +101,9 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     rawDecision && typeof rawDecision.adr === 'number' && Number.isFinite(rawDecision.adr)
       ? Math.max(120, Math.min(1400, Math.round(rawDecision.adr)))
       : scenario.initialFairPrice;
-  const otaLocked = PERSONAS[personaId].otaLockedUntilDay > 0 && (parsed.day as number) <= PERSONAS[personaId].otaLockedUntilDay;
+  const otaLocked =
+    PERSONAS[personaId].otaLockedUntilDay > 0 &&
+    (parsed.day as number) <= PERSONAS[personaId].otaLockedUntilDay;
   const otaQuota = otaLocked
     ? 0
     : rawDecision &&
@@ -112,6 +127,42 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       ? parsed.quarter
       : Math.floor(((parsed.day as number) - 1) / 30) + 1;
 
+  const deferredCashQueue: DeferredCashItem[] = Array.isArray(parsed.deferredCashQueue)
+    ? parsed.deferredCashQueue.filter(
+        (item): item is DeferredCashItem =>
+          Boolean(
+            item &&
+              typeof item.amount === 'number' &&
+              Number.isFinite(item.amount) &&
+              typeof item.dueDay === 'number' &&
+              Number.isFinite(item.dueDay),
+          ),
+      )
+    : [];
+
+  const rawCommitment = parsed.otaQuotaCommitment;
+  const otaQuotaCommitment: OtaQuotaCommitment | null =
+    rawCommitment &&
+    typeof rawCommitment.minOtaRatio === 'number' &&
+    Number.isFinite(rawCommitment.minOtaRatio) &&
+    typeof rawCommitment.endDay === 'number' &&
+    Number.isFinite(rawCommitment.endDay) &&
+    typeof rawCommitment.penaltyCash === 'number' &&
+    Number.isFinite(rawCommitment.penaltyCash)
+      ? {
+          minOtaRatio: rawCommitment.minOtaRatio,
+          endDay: rawCommitment.endDay,
+          penaltyCash: rawCommitment.penaltyCash,
+        }
+      : null;
+
+  const morningAlerts: LocalizedText[] = Array.isArray(parsed.morningAlerts)
+    ? parsed.morningAlerts.filter(
+        (msg): msg is LocalizedText =>
+          Boolean(msg && typeof msg.zh === 'string' && typeof msg.en === 'string'),
+      )
+    : [];
+
   return {
     ...(parsed as GameState),
     scenarioId,
@@ -123,7 +174,7 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     inflationMultiplier:
       typeof parsed.inflationMultiplier === 'number' && Number.isFinite(parsed.inflationMultiplier)
         ? parsed.inflationMultiplier
-        : Math.pow(1.18, quarter - 1),
+        : Math.pow(ENDLESS_FC_INFLATION_RATE, quarter - 1),
     billInflationMultiplier:
       typeof parsed.billInflationMultiplier === 'number' &&
       Number.isFinite(parsed.billInflationMultiplier)
@@ -181,6 +232,24 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     accountsReceivable: Array.isArray(parsed.accountsReceivable) ? parsed.accountsReceivable : [],
     deferredBills: Array.isArray(parsed.deferredBills) ? parsed.deferredBills : [],
     pendingQuarterBriefing: parsed.pendingQuarterBriefing ?? null,
+    activeMacroCycleId:
+      typeof parsed.activeMacroCycleId === 'string' ? parsed.activeMacroCycleId : null,
+    lastMacroCycleId:
+      typeof parsed.lastMacroCycleId === 'string' ? parsed.lastMacroCycleId : null,
+    activePolicyCardId:
+      typeof parsed.activePolicyCardId === 'string' ? parsed.activePolicyCardId : null,
+    policyCardOptions,
+    memberCashflowFreezeDaysLeft:
+      typeof parsed.memberCashflowFreezeDaysLeft === 'number' &&
+      Number.isFinite(parsed.memberCashflowFreezeDaysLeft)
+        ? Math.max(0, Math.round(parsed.memberCashflowFreezeDaysLeft))
+        : 0,
+    usedMilestoneIdsThisQuarter: Array.isArray(parsed.usedMilestoneIdsThisQuarter)
+      ? parsed.usedMilestoneIdsThisQuarter.filter((id): id is string => typeof id === 'string')
+      : [],
+    deferredCashQueue,
+    otaQuotaCommitment,
+    morningAlerts,
     usedEventIds: Array.isArray(parsed.usedEventIds) ? parsed.usedEventIds : [],
     history: Array.isArray(parsed.history) ? parsed.history : [],
     repliedReviewIndices: Array.isArray(parsed.repliedReviewIndices)
@@ -209,8 +278,16 @@ export function loadLocalRun(): GameState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(RUN_STORAGE_KEY);
-    if (!raw) return null;
-    return sanitizeSavedRun(JSON.parse(raw));
+    if (raw) {
+      return sanitizeSavedRun(JSON.parse(raw));
+    }
+    for (const legacyKey of LEGACY_RUN_STORAGE_KEYS) {
+      const legacyRaw = window.localStorage.getItem(legacyKey);
+      if (legacyRaw) {
+        return sanitizeSavedRun(JSON.parse(legacyRaw));
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -220,6 +297,9 @@ export function clearLocalRun(): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     window.localStorage.removeItem(RUN_STORAGE_KEY);
+    for (const legacyKey of LEGACY_RUN_STORAGE_KEYS) {
+      window.localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Ignore
   }

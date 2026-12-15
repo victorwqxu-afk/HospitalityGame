@@ -28,6 +28,7 @@ import { Masthead } from './ui/Masthead';
 import { MockAdModal } from './ui/MockAdModal';
 import { OperationsDock } from './ui/OperationsDock';
 import { QuarterInflationModal } from './ui/QuarterInflationModal';
+import { QuarterTransitionModal } from './ui/QuarterTransitionModal';
 import { hasSeenQuickGuide, QuickGuideModal } from './ui/QuickGuideModal';
 import { StartWizard } from './ui/StartWizard';
 import { TrendModal } from './ui/TrendModal';
@@ -57,6 +58,7 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
   const startNewGame = useGameStore((s) => s.startNewGame);
   const loadSavedGame = useGameStore((s) => s.loadSavedGame);
   const enterEndlessMode = useGameStore((s) => s.enterEndlessMode);
+  const selectQuarterPolicyCard = useGameStore((s) => s.selectQuarterPolicyCard);
   const retireEndless = useGameStore((s) => s.retireEndless);
   const dismissQuarterBriefing = useGameStore((s) => s.dismissQuarterBriefing);
   const replyGuestReview = useGameStore((s) => s.replyGuestReview);
@@ -519,7 +521,17 @@ export function App({ layoutMode = 'desktop' }: AppProps) {
           />
         )}
 
-        {state.pendingQuarterBriefing && inActiveRun && (
+        {state.phase === 'quarter_start' && inActiveRun && (
+          <QuarterTransitionModal
+            state={state}
+            onSelectCard={(cardId) => {
+              playUpgradeBuilt();
+              selectQuarterPolicyCard(cardId);
+            }}
+          />
+        )}
+
+        {state.pendingQuarterBriefing && state.phase !== 'quarter_start' && inActiveRun && (
           <QuarterInflationModal
             briefing={state.pendingQuarterBriefing}
             onDismiss={() => {

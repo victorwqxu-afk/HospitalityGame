@@ -2,6 +2,7 @@ import { PERSONAS } from '../data/personas';
 import { SCENARIOS, type LocalizedText, type ScenarioEvent } from '../data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS, getDifficultyConfig } from './constants';
 import { isOtaLocked, type ResolvedDayEffects, EMPTY_RESOLVED_EFFECTS } from './economy';
+import { endlessMilestoneToGameEvent, pickEndlessMilestoneEvent } from './endlessSystem';
 import { fallbackHintFromEffects, getGeneralEventEn } from './eventsI18n';
 import { nextFloat } from './rng';
 import type {
@@ -28,6 +29,10 @@ function createMilestoneEvents(state: GameState): GameEvent | null {
   const partialAmount = Math.round(billAmount * 0.65);
   const persona = PERSONAS[state.personaId ?? 'auditor'];
   const cycleDay = schedule.cycleDay ?? (((state.day - 1) % 30) + 1);
+
+  if (state.isEndless && (cycleDay === 10 || cycleDay === 20)) {
+    return null;
+  }
 
   if (schedule.milestoneId === 'bill_day_10' || schedule.milestoneId === 'bill_day_20') {
     const isFirst = schedule.milestoneId === 'bill_day_10';
@@ -1853,6 +1858,20 @@ export function pickDailyEvent(state: GameState): {
   event: GameEvent;
   rngState: number;
 } {
+  const schedule = state.schedule[state.day - 1];
+  const cycleDay = schedule?.cycleDay ?? (((state.day - 1) % 30) + 1);
+
+  if (state.isEndless && (cycleDay === 10 || cycleDay === 20)) {
+    const picked = pickEndlessMilestoneEvent(
+      state.rngState,
+      state.usedMilestoneIdsThisQuarter ?? [],
+    );
+    return {
+      event: endlessMilestoneToGameEvent(picked.event),
+      rngState: picked.rngState,
+    };
+  }
+
   const milestoneEvent = createMilestoneEvents(state);
   if (milestoneEvent) {
     return { event: milestoneEvent, rngState: state.rngState };

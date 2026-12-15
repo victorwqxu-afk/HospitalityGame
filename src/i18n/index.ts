@@ -107,6 +107,16 @@ export const UI_TEXT = {
     en: 'Q{quarter}: Landlord Rent Hike & District Rivals',
   },
   quarterBriefingBtn: { zh: '迎战新季度 →', en: 'Face the New Quarter →' },
+  quarterOutlookTitle: { zh: 'Q{quarter} · 宏观风向', en: 'Q{quarter} · Macro Outlook' },
+  quarterPolicyHeading: {
+    zh: '季度董事会策略卡（三选一 · 持续 30 天）',
+    en: 'Quarterly Board Policy Card (Pick 1 of 3 · Lasts 30 Days)',
+  },
+  quarterPolicyConfirm: { zh: '拍板执行并开启本季营业 →', en: 'Confirm Policy & Start Quarter →' },
+  cycleExam10: { zh: 'D10 季度大考', en: 'D10 Exam' },
+  cycleExam20: { zh: 'D20 季度大考', en: 'D20 Exam' },
+  endlessExam10Short: { zh: 'D10 季度大考节点', en: 'D10 Quarterly Exam' },
+  endlessExam20Short: { zh: 'D20 季度大考节点', en: 'D20 Quarterly Exam' },
 
   // Final Report
   victoryBadge: { zh: '30 天求生通关', en: '30-Day Victory' },
