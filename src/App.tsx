@@ -47,7 +47,11 @@ interface PendingMockAd {
   resolve: (result: RewardedAdResult) => void;
 }
 
-export function App() {
+export interface AppProps {
+  layoutMode?: 'desktop' | 'mobile';
+}
+
+export function App({ layoutMode = 'desktop' }: AppProps) {
   const state = useGameStore((s) => s.state);
   const dispatch = useGameStore((s) => s.dispatch);
   const startNewGame = useGameStore((s) => s.startNewGame);
@@ -374,17 +378,18 @@ export function App() {
         : 'preview';
 
   return (
-    <div className="app-stage">
+    <div className={`app-stage layout-${layoutMode}`}>
       <div className="stage-grid-overlay" aria-hidden="true" />
       <div className="stage-vignette" aria-hidden="true" />
 
       <div
-        className={`game-shell ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
+        className={`game-shell layout-${layoutMode} ${isWizard ? 'is-wizard' : inActiveRun ? 'is-active' : 'is-report'}`}
       >
         <div className="laser-line-top" aria-hidden="true" />
 
         {isWizard && (
           <StartWizard
+            layoutMode={layoutMode}
             savedRun={savedRun}
             isTapTap={platform.env === 'taptap'}
             onLaunch={handleLaunchRun}
@@ -397,6 +402,7 @@ export function App() {
           <>
             <Masthead
               state={state}
+              layoutMode={layoutMode}
               muted={muted}
               onToggleMute={handleToggleMute}
               onOpenTrend={() => {

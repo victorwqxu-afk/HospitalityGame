@@ -1,3 +1,7 @@
+## 移动端竖屏独立版与双版本上线 (`mobile.html`)
+- **多入口打包 (`vite.config.ts`, `mobile.html`, `src/mobile.tsx`)**：配置 Vite 多页面打包入口，保留 `base: './'`，产出 `dist/index.html`（桌面分栏版）与 `dist/mobile.html`（手机竖屏版）。
+- **移动端竖屏专属样式 (`src/styles/mobile.css`)**：通过 `App({ layoutMode })` 切换 `.layout-mobile` 命名空间，强制单列竖排卡片、安全区 `env(safe-area-inset-*)` 留白、放大滑块与步进按钮热区（`26px` 拇指滑块、`42px` 步进按钮）、底部吸底主操作按钮及顶部互切链接（`💻 桌面版 ↔ 📱 手机竖屏版`）。
+
 ## 架构扩充迭代：4 剧本 + 4 店长人设 + 无尽通胀模式 + 双 Store + 中英三步向导
 - **剧本引擎与数据 (`src/data/scenarios.ts`)**：接入 4 套完整中英双语剧本（`old_town`、`cbd_flagship`、`coastal_resort`、`viral_boutique`），每局动态注入房量、初始资金、公允房价、变/固定成本、刚性账单、平台佣金、口碑灵敏度 `reputationSensitivity`、价格弹性 `priceElasticity`、设施折旧倍率 `facilityDecayMultiplier` 与天气/需求曲线 `demandCurve`，并入剧本专属事件池（遵守 `minDay`）；升级 `activeModifiers` 队列即时扣减临时封房 `tempClosedRooms` 与临时固定成本偏移 `tempFcDelta`。
 - **店长人设构筑 (`src/data/personas.ts`)**：新增 4 套双语店长人设（`auditor` 降固定成本 10% + 账单日 3 天免息延期 - 初始口碑 -0.2；`ota_bd` 降佣 5% + 1 次限流免死金牌 - 会员转化减半；`influencer` +50 会员 + 概率好事 +20% + 回复加成 +25% - 折旧 +30%；`tycoon` +¥30k 现金 - 前 30 天禁用 OTA 并兼容滑块锁与新手引导）。

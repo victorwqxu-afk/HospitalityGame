@@ -1,0 +1,214 @@
+/* Dedicated Portrait Mobile Stylesheet (loaded only by mobile.html / src/mobile.tsx) */
+
+.edition-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.app-stage.layout-mobile {
+  padding: 0;
+  align-items: stretch;
+  overflow-x: hidden;
+}
+
+.game-shell.layout-mobile {
+  width: 100%;
+  max-width: 100%;
+  min-height: 100dvh;
+  height: auto;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  overflow-x: hidden;
+  overflow-y: visible;
+  touch-action: manipulation;
+}
+
+@media (min-width: 520px) {
+  .app-stage.layout-mobile {
+    padding: 12px 16px;
+    align-items: center;
+  }
+
+  .game-shell.layout-mobile,
+  .game-shell.layout-mobile.is-wizard,
+  .game-shell.layout-mobile.is-active,
+  .game-shell.layout-mobile.is-report {
+    width: 430px;
+    max-width: 430px !important;
+    height: min(860px, calc(100dvh - 24px)) !important;
+    max-height: 860px !important;
+    min-height: 0;
+    border-radius: 26px;
+    border: 1.5px solid rgba(37, 99, 235, 0.25);
+    box-shadow:
+      0 18px 54px rgba(15, 42, 86, 0.16),
+      0 0 0 6px rgba(255, 255, 255, 0.55);
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
+
+/* Force single-column portrait workspace regardless of desktop media queries */
+.layout-mobile .wizard-grid-4,
+.layout-mobile .wizard-grid-3,
+.layout-mobile .final-secondary-grid {
+  grid-template-columns: 1fr !important;
+}
+
+.layout-mobile .run-workspace {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 0 auto;
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: visible !important;
+}
+
+.layout-mobile .workspace-left,
+.layout-mobile .workspace-right {
+  width: 100%;
+  height: auto !important;
+  overflow: visible !important;
+  padding: 0 !important;
+}
+
+.layout-mobile .workspace-left .hotel-stage {
+  margin: 7px 10px 0 !important;
+  min-height: 174px;
+}
+
+.layout-mobile .dock-body {
+  padding: 9px 10px calc(14px + env(safe-area-inset-bottom)) !important;
+  gap: 8px !important;
+}
+
+/* Mobile Wizard Ergonomics */
+.layout-mobile .wizard-shell {
+  padding: calc(10px + env(safe-area-inset-top)) 12px 0;
+  gap: 9px;
+}
+
+.layout-mobile .wizard-title {
+  font-size: 16.5px;
+}
+
+.layout-mobile .wizard-sub {
+  font-size: 11px;
+}
+
+.layout-mobile .wizard-header-actions {
+  gap: 5px;
+}
+
+.layout-mobile .wizard-body {
+  justify-content: flex-start;
+  overflow-y: visible;
+  padding-bottom: 8px;
+}
+
+.layout-mobile .wizard-card {
+  padding: 11px 12px;
+}
+
+.layout-mobile .wizard-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  padding: 9px 0 calc(10px + env(safe-area-inset-bottom));
+  margin-top: auto;
+}
+
+.layout-mobile .wizard-footer .btn-lime,
+.layout-mobile .wizard-footer .btn-ghost {
+  min-width: 118px;
+  min-height: 44px;
+  font-size: 14px;
+}
+
+/* Portrait Masthead Wrapping & Safe Area */
+.layout-mobile .hud-masthead {
+  padding: calc(8px + env(safe-area-inset-top)) 10px 6px;
+}
+
+.layout-mobile .hud-top-row {
+  flex-wrap: wrap;
+  row-gap: 5px;
+}
+
+.layout-mobile .hud-day-group {
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.layout-mobile .hud-scenario-pill {
+  max-width: 138px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layout-mobile .hud-metrics-4 {
+  padding: 5px 6px;
+  gap: 4px;
+}
+
+.layout-mobile .hud-metrics-4 .hud-metric + .hud-metric {
+  padding-left: 6px;
+}
+
+.layout-mobile .hud-val {
+  font-size: 13px;
+}
+
+/* Larger Finger-Friendly Touch Controls */
+.layout-mobile .stepper-btn {
+  width: 42px;
+  height: 42px;
+  font-size: 13px;
+}
+
+.layout-mobile .tactical-slider {
+  height: 40px;
+}
+
+.layout-mobile .tactical-slider::-webkit-slider-thumb {
+  width: 26px;
+  height: 26px;
+  margin-top: -10px;
+}
+
+.layout-mobile .tactical-slider::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+}
+
+.layout-mobile .preset-btn {
+  min-height: 34px;
+  padding: 4px 6px;
+}
+
+/* Sticky Thumb-Zone Primary Action Buttons */
+.layout-mobile #confirm-decision-btn,
+.layout-mobile #proceed-to-audit-btn,
+.layout-mobile #advance-next-day-btn {
+  position: sticky;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 14;
+  min-height: 48px;
+  box-shadow: 0 8px 22px rgba(29, 78, 216, 0.28);
+}
+
+.layout-mobile .review-row {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.layout-mobile .review-row .preset-btn {
+  align-self: flex-end;
+}

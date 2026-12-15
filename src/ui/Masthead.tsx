@@ -8,6 +8,7 @@ import { useMetaStore } from '../store/useMetaStore';
 
 interface MastheadProps {
   state: GameState;
+  layoutMode?: 'desktop' | 'mobile';
   muted: boolean;
   onToggleMute: () => void;
   onOpenTrend: () => void;
@@ -17,6 +18,7 @@ interface MastheadProps {
 
 export function Masthead({
   state,
+  layoutMode = 'desktop',
   muted,
   onToggleMute,
   onOpenTrend,
@@ -46,7 +48,7 @@ export function Masthead({
               : `D${String(state.day).padStart(2, '0')}/${MAX_DAYS}`}
           </span>
           <span className="hud-weekday">{weekdayLabel}</span>
-          <span className="pill" style={{ fontSize: '10px' }}>
+          <span className="pill hud-scenario-pill" style={{ fontSize: '10px' }}>
             {persona.icon} {pickText(scenario.name, lang)}
           </span>
           {state.isEndless && (
@@ -77,6 +79,22 @@ export function Masthead({
               {pickText(UI_TEXT.retireEndlessBtn, lang)}
             </button>
           )}
+          <a
+            href={layoutMode === 'mobile' ? './index.html' : './mobile.html'}
+            className="icon-btn edition-link"
+            title={
+              layoutMode === 'mobile'
+                ? lang === 'en'
+                  ? 'Desktop Edition'
+                  : '切换桌面版'
+                : lang === 'en'
+                  ? 'Mobile Portrait'
+                  : '切换手机竖屏版'
+            }
+            aria-label={layoutMode === 'mobile' ? 'Desktop Edition' : 'Mobile Portrait Edition'}
+          >
+            {layoutMode === 'mobile' ? '💻' : '📱'}
+          </a>
           <button
             id="hud-lang-toggle-btn"
             type="button"

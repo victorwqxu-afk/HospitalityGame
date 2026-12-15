@@ -8,5 +8,11 @@ export default defineConfig({
     outDir: 'dist',
     assetsDir: 'assets',
     sourcemap: false,
+    rollupOptions: {
+      input: {
+        main: new URL('./index.html', import.meta.url).pathname,
+        mobile: new URL('./mobile.html', import.meta.url).pathname,
+      },
+    },
   },
 });
