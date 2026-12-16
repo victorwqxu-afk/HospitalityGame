@@ -5,6 +5,7 @@ export type Difficulty = 'standard' | 'hard' | 'hell';
 
 export type Phase =
   | 'title'
+  | 'quarter_audit'
   | 'quarter_start'
   | 'morning'
   | 'decision'
@@ -13,6 +14,20 @@ export type Phase =
   | 'audit'
   | 'gameover'
   | 'victory';
+
+export type EndlessTitleId =
+  | 'billion_valuation'
+  | 'high_leverage_gambler'
+  | 'iron_gop_master'
+  | 'ota_terminator'
+  | 'tightrope_tycoon'
+  | 'black_swan_defuser';
+
+export type BoardFireReason =
+  | 'gop_trust_zero'
+  | 'consecutive_loss'
+  | 'brand_delisted'
+  | 'idle_cash_trust_zero';
 
 export type WeatherId = 'sunny' | 'cloudy' | 'rain' | 'extreme';
 
@@ -123,6 +138,28 @@ export interface DeferredCashItem {
   dueDay: number;
   label?: string;
   labelI18n?: LocalizedText;
+  kind?: 'annex_mortgage' | 'bridge_loan' | 'other';
+}
+
+export interface QuarterAuditReport {
+  completedQuarter: number;
+  nextQuarter: number;
+  nextDay: number;
+  quarterlyNetProfit: number;
+  cashBeforeAudit: number;
+  corporateTax: number;
+  cashAfterTax: number;
+  workingCapitalCushion: number;
+  distributionToOwner: number;
+  retainedCash: number;
+  ownerValuationBefore: number;
+  ownerValuationAfter: number;
+}
+
+export interface Rolling15dStats {
+  grossRevenue: number;
+  netProfit: number;
+  daysCounted: number;
 }
 
 export interface OtaQuotaCommitment {
@@ -345,6 +382,11 @@ export interface DailyAuditResult {
   restaurantProfit: number;
   branchProfit: number;
   ancillaryProfit: number;
+  grossRevenue: number;
+  turnoverRent: number;
+  ffeReserve: number;
+  crmMaintenanceCost: number;
+  starDecayPenalty: number;
   memberCashflowFrozen: boolean;
   otaCommitmentPenalty: number;
   vc: number;
@@ -392,6 +434,27 @@ export interface GameState {
   baseBillDayAmount: number;
   baseOtaCommissionRate: number;
   cash: number;
+  ownerValuation: number;
+  quarterlyNetProfit: number;
+  boardTrust: number;
+  maxBoardTrust: number;
+  consecutiveLossDays: number;
+  brandRedlineDays: number;
+  idleCashDays: number;
+  hasStarRepositioning: boolean;
+  hasAnnexAcquired: boolean;
+  annexDebtRemaining: number;
+  annexInstallmentsPaid: number;
+  annexPeakDebt: number;
+  rolling15dStats: Rolling15dStats;
+  lastGopMargin: number | null;
+  consecutiveHighGopChecks: number;
+  consecutiveHighMemberShareDays: number;
+  consecutiveTightropeDays: number;
+  crisesSurvivedCount: number;
+  activeEndlessTitles: EndlessTitleId[];
+  pendingQuarterAudit: QuarterAuditReport | null;
+  boardFireReason: BoardFireReason | null;
   rating: number;
   otaScore: number;
   otaRelation: number;
@@ -451,8 +514,11 @@ export interface FinalReportData {
   quarter: number;
   daysSurvived: number;
   endingCash: number;
+  ownerValuation: number;
   assetValuation: number;
   totalWealth: number;
+  boardFireReason: BoardFireReason | null;
+  activeEndlessTitles: EndlessTitleId[];
   totalRooms: number;
   renovationLevel: number;
   restaurantLevel: number;
@@ -486,6 +552,7 @@ export interface HallOfFameRecord {
   title: string;
   daysSurvived: number;
   endingCash: number;
+  ownerValuation?: number;
   avgRevPAR: number;
   score: number;
   totalWealth?: number;

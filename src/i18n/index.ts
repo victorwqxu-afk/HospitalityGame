@@ -122,10 +122,31 @@ export const UI_TEXT = {
   victoryBadge: { zh: '30 天求生通关', en: '30-Day Victory' },
   endlessReportBadge: { zh: '无尽模式结算', en: 'Endless Mode Settlement' },
   bankruptBadge: { zh: '现金流断裂破产', en: 'Bankruptcy Settlement' },
+  boardFiredBadge: { zh: '被董事会解雇', en: 'Dismissed by Board' },
   enterEndlessBtn: {
     zh: '🔥 继续掌舵（进入无尽通胀模式）→',
     en: '🔥 Stay at the Helm (Endless Inflation Mode) →',
   },
   restartSameBtn: { zh: '同配置重开一局', en: 'Replay Same Build' },
   backToWizardBtn: { zh: '返回三步开局页', en: 'Back to Setup Wizard' },
+
+  // Endless V2: Financial Audit Modal, Board KPI HUD, Heavy Assets & Titles
+  quarterAuditBadge: { zh: '季度收官审计 · 利润归集', en: 'Quarter-End Audit · Profit Sweep' },
+  quarterAuditTitle: {
+    zh: 'Q{quarter} 财务决算审计与集团利润归集',
+    en: 'Q{quarter} Financial Audit & Group Distribution',
+  },
+  quarterAuditConfirmBtn: {
+    zh: '确认财报并进入 Q{quarter} →',
+    en: 'Confirm Audit & Enter Q{quarter} →',
+  },
+  ownerValuationLabel: { zh: '老板身价', en: 'Owner Val' },
+  boardKpiShort: { zh: '董事会', en: 'Board' },
+  starDecayUrgent: { zh: '商圈升级·急需换牌翻新', en: 'Upgrade Urgently Needed' },
+  heavyAssetsTab: { zh: '重资产', en: 'Assets' },
+  otaTerminatorNotice: {
+    zh: 'OTA 终结者生效：全平台合作已断流，依靠自有私域(+12%)经营',
+    en: 'OTA Terminator Active: Platforms cut off; private members +12% demand & fair rate',
+  },
+  endlessTitlesSection: { zh: '无尽战绩称号', en: 'Endless Mastery Titles' },
 } as const;

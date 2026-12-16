@@ -1,3 +1,4 @@
+import { ENDLESS_TITLES } from '../data/endlessTitles';
 import { PERSONAS } from '../data/personas';
 import { SCENARIOS } from '../data/scenarios';
 import { evaluateAchievements } from '../engine/achievements';
@@ -33,11 +34,13 @@ export function FinalReport({
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
   const isLimeSeal = report.grade === 'S' || report.grade === 'A' || report.grade === 'B';
 
-  const statusBadge = !report.isVictory
-    ? pickText(UI_TEXT.bankruptBadge, lang)
-    : report.isEndless
-      ? pickText(UI_TEXT.endlessReportBadge, lang)
-      : pickText(UI_TEXT.victoryBadge, lang);
+  const statusBadge = report.boardFireReason
+    ? pickText(UI_TEXT.boardFiredBadge, lang)
+    : !report.isVictory
+      ? pickText(UI_TEXT.bankruptBadge, lang)
+      : report.isEndless
+        ? pickText(UI_TEXT.endlessReportBadge, lang)
+        : pickText(UI_TEXT.victoryBadge, lang);
 
   return (
     <main className="dock-body phase-enter final-report-shell">
@@ -66,7 +69,15 @@ export function FinalReport({
 
           <div className={`grade-seal ${isLimeSeal ? 'lime' : ''}`} aria-label={`Grade ${report.grade}`}>
             <span className="grade-seal-letter">
-              {report.grade === 'BANKRUPT' ? (lang === 'en' ? 'KO' : '破') : report.grade}
+              {report.grade === 'BANKRUPT'
+                ? report.boardFireReason
+                  ? lang === 'en'
+                    ? 'FIRE'
+                    : '免'
+                  : lang === 'en'
+                    ? 'KO'
+                    : '破'
+                : report.grade}
             </span>
             <span className="grade-seal-caption">
               {report.grade === 'BANKRUPT'
@@ -98,8 +109,16 @@ export function FinalReport({
                 ¥{report.endingCash.toLocaleString()}
               </td>
             </tr>
+            {(state.isEndless || report.ownerValuation > 0) && (
+              <tr>
+                <td>👑 {lang === 'en' ? 'Owner Valuation (Permanent)' : '累计老板身价（集团归集）'}</td>
+                <td style={{ fontWeight: 800, color: '#b45309' }}>
+                  ¥{report.ownerValuation.toLocaleString()}
+                </td>
+              </tr>
+            )}
             <tr>
-              <td>{lang === 'en' ? 'Total Net Worth (Cash + Assets)' : '总资产（现金 + 门店估值）'}</td>
+              <td>{lang === 'en' ? 'Total Net Worth (Cash + Valuation + Assets)' : '总战绩估值（现金 + 身价 + 门店资产）'}</td>
               <td style={{ color: report.totalWealth >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
                 ¥{report.totalWealth.toLocaleString()}
               </td>
@@ -125,12 +144,45 @@ export function FinalReport({
                 <td>{lang === 'en' ? 'Scenario Endless Best' : '本剧本无尽最高纪录'}</td>
                 <td style={{ color: '#0369a1' }}>
                   Q{endlessRec.bestQuarter} · {endlessRec.maxDays}d · ¥{endlessRec.maxNetWorth.toLocaleString()}
+                  {endlessRec.maxOwnerValuation
+                    ? ` (👑¥${endlessRec.maxOwnerValuation.toLocaleString()})`
+                    : ''}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </article>
+
+      {report.activeEndlessTitles.length > 0 && (
+        <article className="glass-card" id="final-endless-titles-card">
+          <div className="card-row-between" style={{ marginBottom: '6px' }}>
+            <span className="kicker">👑 {pickText(UI_TEXT.endlessTitlesSection, lang)}</span>
+            <span className="pill gold-owner tabular">{report.activeEndlessTitles.length}/6</span>
+          </div>
+          <div className="ach-grid">
+            {report.activeEndlessTitles.map((titleId) => {
+              const cfg = ENDLESS_TITLES[titleId];
+              return (
+                <div key={titleId} className="ach-badge unlocked">
+                  <span style={{ fontSize: '14px', lineHeight: 1.1 }}>{cfg.icon}</span>
+                  <div>
+                    <div className="ach-title">{pickText(cfg.name, lang)} ✓</div>
+                    <div className="ach-cond" style={{ color: '#047857' }}>
+                      {pickText(cfg.proTag, lang)}
+                    </div>
+                    {cfg.conTag && (
+                      <div className="ach-cond" style={{ color: '#b91c1c' }}>
+                        {pickText(cfg.conTag, lang)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </article>
+      )}
 
       <div className="final-secondary-grid">
         <article className="glass-card">

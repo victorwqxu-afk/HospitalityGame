@@ -1,3 +1,4 @@
+import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
 import { TOTAL_ROOMS } from './constants';
 import type { ExpansionActionId, GameState } from './types';
 import { UPGRADES } from './upgrades';
@@ -199,11 +200,19 @@ export interface ExpansionBonuses {
   branchBaseProfit: number;
 }
 
-export function getTotalRooms(state: Pick<GameState, 'extraRooms' | 'baseTotalRooms'>): number {
-  return (state.baseTotalRooms ?? TOTAL_ROOMS) + (state.extraRooms ?? 0);
+export function getTotalRooms(
+  state: Pick<GameState, 'extraRooms' | 'baseTotalRooms' | 'hasAnnexAcquired'>,
+): number {
+  return (
+    (state.baseTotalRooms ?? TOTAL_ROOMS) +
+    (state.extraRooms ?? 0) +
+    (state.hasAnnexAcquired ? ENDLESS_V2_BALANCE.annexAddedRooms : 0)
+  );
 }
 
-export function getMaxMemberPool(state: Pick<GameState, 'extraRooms' | 'baseTotalRooms'>): number {
+export function getMaxMemberPool(
+  state: Pick<GameState, 'extraRooms' | 'baseTotalRooms' | 'hasAnnexAcquired'>,
+): number {
   return Math.max(150, getTotalRooms(state) * 6);
 }
 
@@ -276,6 +285,24 @@ export function getHotelAssetValuation(state: GameState): number {
   for (const id of state.ownedUpgrades) {
     const cfg = UPGRADES[id];
     if (cfg) total += Math.round(cfg.cost * 0.8);
+  }
+  if (state.hasStarRepositioning) {
+    total += Math.max(
+      0,
+      ENDLESS_V2_BALANCE.starRepositioningAssetValue -
+        ENDLESS_V2_BALANCE.starRepositioningValuationBonus,
+    );
+  }
+  if (state.hasAnnexAcquired) {
+    const capitalizedAnnexEquity =
+      ENDLESS_V2_BALANCE.annexDownPaymentValuationBonus +
+      (state.annexInstallmentsPaid ?? 0) * ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
+    total += Math.max(
+      0,
+      ENDLESS_V2_BALANCE.annexAssetValue -
+        capitalizedAnnexEquity -
+        Math.max(0, state.annexDebtRemaining ?? 0),
+    );
   }
   return total;
 }

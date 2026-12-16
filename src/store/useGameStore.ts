@@ -21,7 +21,10 @@ export interface GameStoreState {
   }) => void;
   loadSavedGame: (saved: GameState) => void;
   enterEndlessMode: () => void;
+  confirmQuarterAudit: () => void;
   selectQuarterPolicyCard: (cardId: string) => void;
+  buyStarRepositioning: () => void;
+  acquireAnnexBuilding: () => void;
   retireEndless: () => void;
   dismissQuarterBriefing: () => void;
   replyGuestReview: (reviewIndex: number) => void;
@@ -64,8 +67,20 @@ export const useGameStore = createStore<GameStoreState>((set) => ({
     useGameStore.getState().dispatch({ type: 'ENTER_ENDLESS_MODE' });
   },
 
+  confirmQuarterAudit: () => {
+    useGameStore.getState().dispatch({ type: 'CONFIRM_QUARTER_AUDIT' });
+  },
+
   selectQuarterPolicyCard: (cardId) => {
     useGameStore.getState().dispatch({ type: 'SELECT_QUARTER_POLICY_CARD', cardId });
+  },
+
+  buyStarRepositioning: () => {
+    useGameStore.getState().dispatch({ type: 'BUY_STAR_REPOSITIONING' });
+  },
+
+  acquireAnnexBuilding: () => {
+    useGameStore.getState().dispatch({ type: 'ACQUIRE_ANNEX_BUILDING' });
   },
 
   retireEndless: () => {

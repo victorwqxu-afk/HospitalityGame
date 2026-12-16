@@ -1,5 +1,8 @@
+import { ENDLESS_TITLES } from '../data/endlessTitles';
+import { getStarRepositioningDemandDecay } from '../data/endlessV2';
 import { PERSONAS } from '../data/personas';
 import { SCENARIOS } from '../data/scenarios';
+import { getBoardKpiHudSummary } from '../engine/boardKpi';
 import { MAX_DAYS } from '../engine/constants';
 import { getMacroCycleById, getPolicyCardById } from '../engine/endlessSystem';
 import { getTotalRooms } from '../engine/expansions';
@@ -48,6 +51,25 @@ export function Masthead({
   const otaCommit = state.otaQuotaCommitment;
   const commitDaysLeft =
     otaCommit && state.day <= otaCommit.endDay ? otaCommit.endDay - state.day + 1 : 0;
+
+  const kpiSummary = state.isEndless ? getBoardKpiHudSummary(state) : null;
+  const starDecay = state.isEndless ? getStarRepositioningDemandDecay(state) : 0;
+  const activeTitles = state.activeEndlessTitles ?? [];
+  const gopPctStr =
+    kpiSummary && kpiSummary.rollingGopMargin !== null
+      ? `${Math.round(kpiSummary.rollingGopMargin * 100)}%`
+      : '--';
+  const kpiPillTone = !kpiSummary
+    ? ''
+    : kpiSummary.boardTrust <= 1 ||
+        kpiSummary.consecutiveLossDays >= 3 ||
+        kpiSummary.brandRedlineDays >= 1 ||
+        kpiSummary.idleCashDays >= 5
+      ? 'coral'
+      : kpiSummary.rollingGopMargin !== null &&
+          kpiSummary.rollingGopMargin < kpiSummary.gopMinMargin
+        ? 'amber'
+        : 'lime';
 
   return (
     <header className="hud-masthead">
@@ -137,6 +159,83 @@ export function Masthead({
                 )}
               </div>
             </div>
+          )}
+          {state.isEndless && (
+            <span
+              id="hud-owner-valuation-badge"
+              className="pill gold-owner tabular"
+              title={pickText(UI_TEXT.ownerValuationLabel, lang)}
+            >
+              👑 {pickText(UI_TEXT.ownerValuationLabel, lang)} ¥{state.ownerValuation.toLocaleString()}
+            </span>
+          )}
+          {state.isEndless && kpiSummary && (
+            <div className="hud-tooltip-trigger">
+              <span
+                id="hud-board-kpi-badge"
+                tabIndex={0}
+                className={`pill ${kpiPillTone} tabular hud-kpi-pill`}
+              >
+                🛡️ {kpiSummary.boardTrust}/{kpiSummary.maxBoardTrust} · GOP {gopPctStr} ·{' '}
+                {kpiSummary.daysUntilNextCheck}d
+              </span>
+              <div className="hud-tooltip-card" role="tooltip">
+                <div className="hud-tooltip-title">
+                  🏛️ {lang === 'en' ? 'Board KPI Monitor (4 Redlines)' : '董事会 KPI 考核四红线'}
+                </div>
+                <div className="kpi-tooltip-row">
+                  <span>{lang === 'en' ? '15d GOP Margin' : '半月 GOP 净利率'}</span>
+                  <span className="tabular">
+                    {gopPctStr} ({lang === 'en' ? 'min' : '红线'}{' '}
+                    {Math.round(kpiSummary.gopMinMargin * 100)}% ·{' '}
+                    {kpiSummary.daysUntilNextCheck === 0
+                      ? lang === 'en'
+                        ? 'Due tonight'
+                        : '今晚考核'
+                      : `${kpiSummary.daysUntilNextCheck}d`}
+                    )
+                  </span>
+                </div>
+                <div className="kpi-tooltip-row">
+                  <span>{lang === 'en' ? 'Loss Streak' : '连续亏损天数'}</span>
+                  <span className="tabular">
+                    {kpiSummary.consecutiveLossDays}/{kpiSummary.maxConsecutiveLossDays}d
+                  </span>
+                </div>
+                <div className="kpi-tooltip-row">
+                  <span>{lang === 'en' ? 'Brand / Facility' : '品牌口碑/老化红线'}</span>
+                  <span className="tabular">
+                    {kpiSummary.brandRedlineDays}/{kpiSummary.maxBrandRedlineDays}d
+                  </span>
+                </div>
+                <div className="kpi-tooltip-row">
+                  <span>{lang === 'en' ? 'Idle Cash (>¥500k)' : '闲置现金 (>¥50万)'}</span>
+                  <span className="tabular">
+                    {kpiSummary.idleCheckActive
+                      ? `${kpiSummary.idleCashDays}/${kpiSummary.maxIdleCashDays}d`
+                      : lang === 'en'
+                        ? 'Exempt ✓'
+                        : '已达标 ✓'}
+                  </span>
+                </div>
+                {activeTitles.length > 0 && (
+                  <div className="hud-tooltip-meta">
+                    {activeTitles
+                      .map((id) => `${ENDLESS_TITLES[id].icon}${pickText(ENDLESS_TITLES[id].name, lang)}`)
+                      .join(' · ')}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {state.isEndless && !state.hasStarRepositioning && (
+            <span
+              id="hud-star-upgrade-warning"
+              className={`pill ${starDecay > 0 ? 'coral' : 'amber'}`}
+            >
+              ⚠️ {pickText(UI_TEXT.starDecayUrgent, lang)}
+              {starDecay > 0 ? ` (-${Math.round(starDecay * 100)}%)` : ''}
+            </span>
           )}
           {state.bridgeLoan && (
             <span className="pill amber">

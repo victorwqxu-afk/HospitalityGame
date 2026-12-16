@@ -185,21 +185,20 @@ export function generateQuarterSchedule(
     const isConcertDay = cycleDay === 21 || cycleDay === 26 || cycleDay === 27;
     const isPeakEvent = isExpoDay || isConcertDay;
 
-    const weatherMult =
+    const calendarDelta = isPeakEvent
+      ? curve.peakEventMultiplier - 1
+      : (isWeekend ? curve.weekendMultiplier : curve.weekdayMultiplier) -
+        1 +
+        (weather === 'rain' ? curve.rainMultiplier - 1 : 0);
+    const extremeMult =
       weather === 'extreme'
-        ? curve.extremeWeatherMultiplier
-        : weather === 'rain'
-          ? curve.rainMultiplier
-          : 1.0;
+        ? isPeakEvent
+          ? 0.78
+          : curve.extremeWeatherMultiplier
+        : 1.0;
 
-    let dayDemandMultiplier: number;
-    if (isPeakEvent) {
-      dayDemandMultiplier = curve.peakEventMultiplier * (weather === 'extreme' ? 0.78 : 1.0);
-    } else {
-      const baseDayMult = isWeekend ? curve.weekendMultiplier : curve.weekdayMultiplier;
-      dayDemandMultiplier = baseDayMult * weatherMult;
-    }
-    dayDemandMultiplier = Math.round(dayDemandMultiplier * 1000) / 1000;
+    const dayDemandMultiplier =
+      Math.round(Math.max(0.2, 1 + calendarDelta) * extremeMult * 1000) / 1000;
 
     let conditionId: MarketConditionId;
     if (isConcertDay) {

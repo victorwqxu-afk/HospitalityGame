@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { getEndlessTitleModifiers } from '../data/endlessTitles';
+import { ENDLESS_V2_BALANCE, getStarRepositioningDemandDecay } from '../data/endlessV2';
 import { PERSONAS } from '../data/personas';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
@@ -26,6 +28,8 @@ interface AuditPhaseProps {
   onBuyUpgrade: (id: UpgradeId) => void;
   onRunMarketing: (id: MarketingActionId) => void;
   onRunExpansion: (id: ExpansionActionId) => void;
+  onBuyStarRepositioning: () => void;
+  onAcquireAnnex: () => void;
   onReplyReview: (index: number) => void;
   onRunMaintenance: () => void;
   onTakeBridgeLoan: () => void;
@@ -44,22 +48,31 @@ export function AuditPhase({
   onBuyUpgrade,
   onRunMarketing,
   onRunExpansion,
+  onBuyStarRepositioning,
+  onAcquireAnnex,
   onReplyReview,
   onRunMaintenance,
   onTakeBridgeLoan,
   onAdvanceDay,
 }: AuditPhaseProps) {
   const lang = useMetaStore((s) => s.language);
-  const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'marketing'>('scale');
+  const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'marketing' | 'heavy'>('scale');
   const [showLedger, setShowLedger] = useState(false);
 
   const audit = state.lastAudit;
   if (!audit) return null;
 
+  const currentTab = !state.isEndless && activeTab === 'heavy' ? 'scale' : activeTab;
+
   const canBorrow =
     !state.bridgeLoan &&
     state.cash < BRIDGE_LOAN_CASH_THRESHOLD &&
     (state.isEndless || state.day <= MAX_DAYS - BRIDGE_LOAN_TERM_DAYS);
+
+  const titleMods = getEndlessTitleModifiers(state);
+  const bridgeRepayAmount =
+    BRIDGE_LOAN_PRINCIPAL +
+    Math.round((BRIDGE_LOAN_REPAY - BRIDGE_LOAN_PRINCIPAL) * titleMods.bridgeLoanInterestMultiplier);
 
   const netPositive = audit.netCashChange >= 0;
   const persona = PERSONAS[state.personaId];
@@ -70,9 +83,22 @@ export function AuditPhase({
     state.cash >= MAINTENANCE_COST &&
     state.facilityCondition < 99.5;
   const canInvest = state.isEndless || state.day < MAX_DAYS;
+  const starDecay = state.isEndless ? getStarRepositioningDemandDecay(state) : 0;
 
   return (
     <section className="dock-body phase-enter">
+      {(state.morningAlerts ?? []).length > 0 && (
+        <div id="audit-morning-alerts" className="glass-card amber-edge" style={{ padding: '8px 10px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+            {(state.morningAlerts ?? []).map((msg, idx) => (
+              <div key={idx} style={{ fontSize: '11px', fontWeight: 700, color: '#92400e', lineHeight: 1.35 }}>
+                {pickText(msg, lang)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Night Profit Card */}
       <article className={`glass-card ${netPositive ? 'lime-edge' : 'coral-edge'}`}>
         <div className="card-row-between">
@@ -138,7 +164,13 @@ export function AuditPhase({
           const totalInflow =
             audit.revenue + audit.restaurantProfit + audit.branchProfit + audit.ancillaryProfit;
           const totalOutflow =
-            audit.commission + audit.vc + audit.fc + audit.otaCommitmentPenalty;
+            audit.commission +
+            audit.vc +
+            audit.fc +
+            (audit.turnoverRent ?? 0) +
+            (audit.ffeReserve ?? 0) +
+            (audit.crmMaintenanceCost ?? 0) +
+            audit.otaCommitmentPenalty;
           const totalFlow = Math.max(1, totalInflow + totalOutflow);
           const inflowPct = Math.round((totalInflow / totalFlow) * 100);
           return (
@@ -226,6 +258,34 @@ export function AuditPhase({
                   </td>
                   <td>-¥{(audit.vc + audit.fc).toLocaleString()}</td>
                 </tr>
+                {(audit.turnoverRent ?? 0) > 0 && (
+                  <tr>
+                    <td>
+                      － {lang === 'en'
+                        ? `Turnover Rent (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}% Rev)`
+                        : `房东营业额抽成租金 (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}%)`}
+                    </td>
+                    <td style={{ color: 'var(--coral)' }}>
+                      -¥{audit.turnoverRent.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {(audit.ffeReserve ?? 0) > 0 && (
+                  <tr>
+                    <td>－ {lang === 'en' ? 'FF&E Hardware Reserve (5%)' : 'FF&E 硬件重置储备金 (5%)'}</td>
+                    <td style={{ color: '#b45309' }}>
+                      -¥{audit.ffeReserve.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {(audit.crmMaintenanceCost ?? 0) > 0 && (
+                  <tr>
+                    <td>－ {lang === 'en' ? 'Private CRM Upkeep' : '超百人私域会员维护费'}</td>
+                    <td style={{ color: '#b45309' }}>
+                      -¥{audit.crmMaintenanceCost.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
                 {audit.restaurantProfit > 0 && (
                   <tr>
                     <td>＋ {lang === 'en' ? 'Bistro Margin' : '西餐厅净赚'}</td>
@@ -393,8 +453,8 @@ export function AuditPhase({
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
               {lang === 'en'
-                ? `Repays ¥${BRIDGE_LOAN_REPAY.toLocaleString()} in ${BRIDGE_LOAN_TERM_DAYS} days`
-                : `${BRIDGE_LOAN_TERM_DAYS} 天后自动扣回 ¥${BRIDGE_LOAN_REPAY.toLocaleString()}`}
+                ? `Repays ¥${bridgeRepayAmount.toLocaleString()} in ${BRIDGE_LOAN_TERM_DAYS} days`
+                : `${BRIDGE_LOAN_TERM_DAYS} 天后自动扣回 ¥${bridgeRepayAmount.toLocaleString()}`}
             </div>
           </div>
           <button
@@ -409,7 +469,7 @@ export function AuditPhase({
         </div>
       )}
 
-      {/* 3-Tab Investment & Expansion Panel */}
+      {/* 3/4-Tab Investment & Expansion Panel */}
       {canInvest && (
         <article className="glass-card">
           <div className="card-row-between" style={{ marginBottom: '8px' }}>
@@ -421,11 +481,11 @@ export function AuditPhase({
             </span>
           </div>
 
-          <div className="tab-bar cols-3" style={{ marginBottom: '8px' }}>
+          <div className={`tab-bar ${state.isEndless ? 'cols-4' : 'cols-3'}`} style={{ marginBottom: '8px' }}>
             <button
               id="tab-scale"
               type="button"
-              className={`tab-btn ${activeTab === 'scale' ? 'active' : ''}`}
+              className={`tab-btn ${currentTab === 'scale' ? 'active' : ''}`}
               onClick={() => setActiveTab('scale')}
             >
               {lang === 'en' ? 'Scale' : '扩大规模'}
@@ -433,7 +493,7 @@ export function AuditPhase({
             <button
               id="tab-upgrades"
               type="button"
-              className={`tab-btn ${activeTab === 'upgrades' ? 'active' : ''}`}
+              className={`tab-btn ${currentTab === 'upgrades' ? 'active' : ''}`}
               onClick={() => setActiveTab('upgrades')}
             >
               {lang === 'en' ? 'Hardware' : '设施升级'} ({state.ownedUpgrades.length}/{UPGRADE_LIST.length})
@@ -441,14 +501,24 @@ export function AuditPhase({
             <button
               id="tab-marketing"
               type="button"
-              className={`tab-btn ${activeTab === 'marketing' ? 'active' : ''}`}
+              className={`tab-btn ${currentTab === 'marketing' ? 'active' : ''}`}
               onClick={() => setActiveTab('marketing')}
             >
               {lang === 'en' ? 'Marketing' : '招揽会员'} {state.marketingUsedToday ? '✓' : ''}
             </button>
+            {state.isEndless && (
+              <button
+                id="tab-heavy"
+                type="button"
+                className={`tab-btn ${currentTab === 'heavy' ? 'active' : ''}`}
+                onClick={() => setActiveTab('heavy')}
+              >
+                {pickText(UI_TEXT.heavyAssetsTab, lang)}
+              </button>
+            )}
           </div>
 
-          {activeTab === 'scale' ? (
+          {currentTab === 'scale' ? (
             <div className="shop-grid">
               {EXPANSION_ORDER.map((id) => {
                 const offer = getNextExpansionOffer(state, id);
@@ -489,7 +559,7 @@ export function AuditPhase({
                 );
               })}
             </div>
-          ) : activeTab === 'upgrades' ? (
+          ) : currentTab === 'upgrades' ? (
             <div className="shop-grid">
               {UPGRADE_LIST.map((upg) => {
                 const owned = state.ownedUpgrades.includes(upg.id);
@@ -517,7 +587,7 @@ export function AuditPhase({
                 );
               })}
             </div>
-          ) : (
+          ) : currentTab === 'marketing' ? (
             <div className="shop-grid">
               {MARKETING_ACTION_LIST.map((act) => {
                 const usedThis = state.marketingUsedToday === act.id;
@@ -544,6 +614,96 @@ export function AuditPhase({
                   </div>
                 );
               })}
+            </div>
+          ) : (
+            <div className="heavy-assets-grid">
+              {/* Project A: 4-Star Brand Repositioning */}
+              <div className={`heavy-asset-card ${state.hasStarRepositioning ? 'owned' : ''}`}>
+                <div>
+                  <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
+                    <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                      🌟 {lang === 'en' ? '4-Star Repositioning' : '四星级换牌全面翻新'}
+                    </span>
+                    <span className={`pill ${state.hasStarRepositioning ? 'lime' : starDecay > 0 ? 'coral' : 'amber'}`}>
+                      {state.hasStarRepositioning
+                        ? lang === 'en'
+                          ? 'Done'
+                          : '已翻新'
+                        : starDecay > 0
+                          ? `-${Math.round(starDecay * 100)}%`
+                          : lang === 'en'
+                            ? 'Urgent'
+                            : '待升级'}
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                    {lang === 'en'
+                      ? 'Halts aging decay (-15%/10d), restores 100% condition, +¥180 fair rate, +15% demand & +¥360k Owner Val.'
+                      : '止损客流衰减，设施回满 100%，公允房价 +¥180、需求 +15%，并计入 +¥36万老板身价！'}
+                  </p>
+                </div>
+                <button
+                  id="buy-star-repositioning-btn"
+                  type="button"
+                  className="shop-buy-btn"
+                  disabled={state.hasStarRepositioning || state.cash < ENDLESS_V2_BALANCE.starRepositioningCost}
+                  onClick={onBuyStarRepositioning}
+                >
+                  {state.hasStarRepositioning
+                    ? lang === 'en'
+                      ? 'Completed ✓'
+                      : '已换牌 ✓'
+                    : `¥${ENDLESS_V2_BALANCE.starRepositioningCost.toLocaleString()}`}
+                </button>
+              </div>
+
+              {/* Project B: Mortgage Annex Acquisition */}
+              <div className={`heavy-asset-card ${state.hasAnnexAcquired ? 'owned' : ''}`}>
+                <div>
+                  <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
+                    <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                      🏗️ {lang === 'en' ? 'Annex Mortgage (+20R)' : '按揭并购副楼 (+20间)'}
+                    </span>
+                    <span className="pill cyan tabular">
+                      {state.hasAnnexAcquired
+                        ? `${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount}`
+                        : '¥875k'}
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                    {state.hasAnnexAcquired
+                      ? lang === 'en'
+                        ? state.annexDebtRemaining > 0
+                          ? `Remaining debt ¥${state.annexDebtRemaining.toLocaleString()} (¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d) · Equity builds Owner Val`
+                          : 'All 5 mortgage installments paid off! +20 rooms owned debt-free.'
+                        : state.annexDebtRemaining > 0
+                          ? `待还按揭 ¥${state.annexDebtRemaining.toLocaleString()}（每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} · 每期计入身价）`
+                          : '5 期按揭已全部还清！+20 间净资产归属门店。'
+                      : lang === 'en'
+                        ? `Pay ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} down + 5×¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d mortgage. +20 rooms & equity builds Owner Val.`
+                        : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} + 5 期每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()}，扩充 20 间房，首付及还贷同步计入老板身价！`}
+                  </p>
+                </div>
+                <button
+                  id="acquire-annex-btn"
+                  type="button"
+                  className="shop-buy-btn"
+                  disabled={state.hasAnnexAcquired || state.cash < ENDLESS_V2_BALANCE.annexDownPayment}
+                  onClick={onAcquireAnnex}
+                >
+                  {state.hasAnnexAcquired
+                    ? state.annexDebtRemaining > 0
+                      ? lang === 'en'
+                        ? `Repaying (${state.annexInstallmentsPaid}/5)`
+                        : `还贷中 (${state.annexInstallmentsPaid}/5)`
+                      : lang === 'en'
+                        ? 'Debt Free ✓'
+                        : '已还清 ✓'
+                    : lang === 'en'
+                      ? `Down ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`
+                      : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`}
+                </button>
+              </div>
             </div>
           )}
         </article>

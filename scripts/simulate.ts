@@ -1,4 +1,8 @@
 import { ENDLESS_MILESTONE_EVENTS, MACRO_CYCLES, QUARTERLY_POLICY_CARDS } from '../src/data/endlessV1';
+import {
+  ENDLESS_V2_BALANCE,
+  getStarRepositioningDemandDecay,
+} from '../src/data/endlessV2';
 import { PERSONA_LIST, type PersonaId } from '../src/data/personas';
 import { SCENARIO_LIST, SCENARIOS, type ScenarioId } from '../src/data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS } from '../src/engine/constants';
@@ -17,6 +21,7 @@ import { resolveEventChoice } from '../src/engine/events';
 import { getTotalRooms } from '../src/engine/expansions';
 import { createInitialGameState, gameReducer } from '../src/engine/gameReducer';
 import { buildFinalReport } from '../src/engine/grading';
+import { generateNightReviews } from '../src/engine/reviews';
 import type {
   Difficulty,
   EventChoice,
@@ -341,9 +346,11 @@ function verifySpecificPersonaHooks() {
   assert(endState.memberPool === SCENARIOS.old_town.initialMemberPool + 50, 'influencer +50 members');
   endState = { ...endState, phase: 'victory', day: 30, cash: 60000 };
   endState = gameReducer(endState, { type: 'ENTER_ENDLESS_MODE' });
+  assert(endState.phase === 'quarter_audit', 'Day 31 transition must first enter quarter_audit');
+  endState = gameReducer(endState, { type: 'CONFIRM_QUARTER_AUDIT' });
   assert(endState.isEndless === true, 'isEndless must be true on Day 31');
   assert(endState.day === 31 && endState.quarter === 2, 'Day 31 must start Q2');
-  assert(endState.phase === 'quarter_start', 'Day 31 must enter quarter_start phase');
+  assert(endState.phase === 'quarter_start', 'Day 31 must enter quarter_start phase after audit');
   assert(endState.inflationMultiplier === 1.12, 'Q2 Endless V1 inflationMultiplier must be 1.12');
   assert(endState.billInflationMultiplier === 1.15, 'Q2 billInflationMultiplier must be 1.15');
   assert(Boolean(endState.activeMacroCycleId), 'Q2 must select a Macro Cycle');
@@ -370,7 +377,12 @@ function verifyEndlessV1Boundaries() {
     isEndless: true,
     day: 31,
     quarter: 2,
-    cash: 85000,
+    cash: 250000,
+    rating: 4.7,
+    facilityCondition: 92,
+    renovationLevel: 2,
+    restaurantLevel: 2,
+    ownedUpgrades: ['mattress', 'lobby_coffee', 'smart_laundry', 'vip_lounge'],
     memberPool: 80,
     activeMacroCycleId: 'visa_free_boom',
     activePolicyCardId: null,
@@ -378,15 +390,15 @@ function verifyEndlessV1Boundaries() {
     schedule: [...prep.schedule, ...prep.schedule.map((d, i) => ({ ...d, day: 31 + i, cycleDay: i + 1 }))],
   };
   prep = gameReducer(prep, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: 'prepaid_cards' });
-  assert(prep.cash === 120000, `prepaid_cards must grant instant +¥35,000 cash (got ${prep.cash})`);
+  assert(prep.cash === 285000, `prepaid_cards must grant instant +¥35,000 cash (got ${prep.cash})`);
   assert(
     prep.memberCashflowFreezeDaysLeft === 20,
     `prepaid_cards must set memberCashflowFreezeDaysLeft = 20 (got ${prep.memberCashflowFreezeDaysLeft})`,
   );
 
   for (let d = 31; d <= 51; d++) {
-    assert(prep.day === d, `Expected simulation day ${d}, got ${prep.day}`);
-    prep = { ...prep, phase: 'decision', currentDecision: { adr: 300, otaQuota: 0, acceptGroup: false, staffMode: 'standard' } };
+    assert(prep.day === d, `Expected simulation day ${d}, got ${prep.day} (phase=${prep.phase}, fire=${prep.boardFireReason}, cash=${prep.cash})`);
+    prep = { ...prep, phase: 'decision', currentDecision: { adr: 380, otaQuota: 20, acceptGroup: false, staffMode: 'standard' } };
     prep = gameReducer(prep, { type: 'CONFIRM_DECISION' });
     const ch = prep.currentEvent!.choices.find((c) => !c.requiresAd) ?? prep.currentEvent!.choices[0];
     prep = gameReducer(prep, { type: 'RESOLVE_EVENT_CHOICE', choiceId: ch.id, usedAd: false });
@@ -402,6 +414,7 @@ function verifyEndlessV1Boundaries() {
     }
     prep = gameReducer(prep, { type: 'PROCEED_TO_AUDIT' });
     if (prep.pendingBankruptcy) prep = gameReducer(prep, { type: 'REVIVE_WITH_AD' });
+    if (prep.facilityCondition < 75) prep = gameReducer(prep, { type: 'RUN_FACILITY_MAINTENANCE' });
     if (d < 51) {
       prep = gameReducer(prep, { type: 'ADVANCE_NEXT_DAY' });
       if (d === 50) {
@@ -449,7 +462,12 @@ function verifyEndlessV1Boundaries() {
     phase: 'event',
     day: 40,
     quarter: 2,
-    cash: 40000,
+    cash: 250000,
+    rating: 4.7,
+    facilityCondition: 92,
+    renovationLevel: 2,
+    restaurantLevel: 2,
+    ownedUpgrades: ['mattress', 'lobby_coffee', 'smart_laundry', 'vip_lounge'],
     activeMacroCycleId: 'corp_winter',
     currentEvent: bankGameEv,
     schedule: [...loanRun.schedule, ...loanRun.schedule.map((d, i) => ({ ...d, day: 31 + i, cycleDay: i + 1 }))],
@@ -466,17 +484,22 @@ function verifyEndlessV1Boundaries() {
   for (let d = 40; d < 55; d++) {
     const preAdvCash = loanRun.cash;
     loanRun = gameReducer(loanRun, { type: 'ADVANCE_NEXT_DAY' });
+    if (loanRun.phase === 'quarter_audit') {
+      loanRun = gameReducer(loanRun, { type: 'CONFIRM_QUARTER_AUDIT' });
+    }
     if (loanRun.phase === 'quarter_start') {
       loanRun = gameReducer(loanRun, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: loanRun.policyCardOptions[0] });
     }
     if (d + 1 < 55) {
-      assert(loanRun.cash === preAdvCash, `Bridge loan must NOT deduct before Day 55 (checked D${d + 1})`);
+      assert(loanRun.cash === preAdvCash, `Bridge loan must NOT deduct before Day 55 (checked D${d + 1}, got ${loanRun.cash} vs ${preAdvCash}, phase=${loanRun.phase}, fire=${loanRun.boardFireReason})`);
       assert(loanRun.deferredCashQueue.length === 1, 'Deferred item must stay queued until Day 55');
       loanRun = gameReducer(loanRun, { type: 'PROCEED_TO_DECISION' });
+      loanRun = gameReducer(loanRun, { type: 'UPDATE_DECISION', patch: chooseSmartDecision(loanRun) });
       loanRun = gameReducer(loanRun, { type: 'CONFIRM_DECISION' });
       const ch = loanRun.currentEvent!.choices.find((c) => !c.requiresAd) ?? loanRun.currentEvent!.choices[0];
       loanRun = gameReducer(loanRun, { type: 'RESOLVE_EVENT_CHOICE', choiceId: ch.id, usedAd: false });
       loanRun = gameReducer(loanRun, { type: 'PROCEED_TO_AUDIT' });
+      if (loanRun.facilityCondition < 76) loanRun = gameReducer(loanRun, { type: 'RUN_FACILITY_MAINTENANCE' });
     } else {
       assert(
         loanRun.cash === preAdvCash - 21500,
@@ -521,8 +544,8 @@ function verifyEndlessV1Boundaries() {
 
 function verifyEndlessV1NinetyDays() {
   let state = createInitialGameState(202699, {
-    scenarioId: 'old_town',
-    personaId: 'auditor',
+    scenarioId: 'cbd_flagship',
+    personaId: 'ota_bd',
     difficulty: 'standard',
   });
 
@@ -543,17 +566,25 @@ function verifyEndlessV1NinetyDays() {
     state = runSmartInvestments(state);
     state = gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
   }
-  assert(state.phase === 'victory', 'Day 30 must finish in victory before entering Endless V1');
+  assert(state.phase === 'victory', 'Day 30 must finish in victory before entering Endless V1/V2');
 
-  // Enter Endless V1 (Day 31 -> Day 91 spanning Q2, Q3, Q4 transitions!)
+  // Enter Endless Mode (Day 31 -> Day 91 spanning Q2, Q3, Q4 transitions!)
   state = gameReducer(state, { type: 'ENTER_ENDLESS_MODE' });
 
   const quarterMacroCycles: Record<number, string> = {};
   const quarterMilestones: Record<number, string[]> = {};
 
   for (let d = 31; d <= 91; d++) {
+    if (state.phase === 'gameover') {
+      throw new Error(
+        `Unexpected gameover in 90d Endless baseline on Day ${d}: boardFire=${state.boardFireReason}, cash=${state.cash}`,
+      );
+    }
+
     if ((d - 1) % 30 === 0) {
-      assert(state.phase === 'quarter_start', `Day ${d} must enter quarter_start phase`);
+      assert(state.phase === 'quarter_audit', `Day ${d} must enter quarter_audit before quarter_start`);
+      state = gameReducer(state, { type: 'CONFIRM_QUARTER_AUDIT' });
+      assert(state.phase === 'quarter_start', `Day ${d} must enter quarter_start after audit confirmation`);
       assert(
         Math.abs(state.inflationMultiplier - Number(Math.pow(1.12, state.quarter - 1).toFixed(4))) < 0.0001,
         `Day ${d} Q${state.quarter} FC inflation must compound at 1.12x (got ${state.inflationMultiplier})`,
@@ -615,12 +646,17 @@ function verifyEndlessV1NinetyDays() {
     );
 
     state = gameReducer(state, { type: 'PROCEED_TO_AUDIT' });
+    if (state.phase === 'gameover') {
+      throw new Error(`Fired by board on Day ${d}: ${state.boardFireReason}`);
+    }
     if (state.pendingBankruptcy && !state.revivalUsed) {
       state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
     }
-    if (state.pendingBankruptcy) {
-      // Keep solvency buffer if bad RNG stress happens in Endless sim assertion
-      state = { ...state, cash: Math.max(state.cash, 15000), pendingBankruptcy: false };
+    if (!state.hasStarRepositioning && state.cash >= ENDLESS_V2_BALANCE.starRepositioningCost + 25000) {
+      state = gameReducer(state, { type: 'BUY_STAR_REPOSITIONING' });
+    }
+    if (state.facilityCondition < 76) {
+      state = gameReducer(state, { type: 'RUN_FACILITY_MAINTENANCE' });
     }
     state = runSmartInvestments(state);
     state = gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
@@ -635,8 +671,391 @@ function verifyEndlessV1NinetyDays() {
     'Q2 and Q3 must each run 2 distinct D10/D20 Milestone Exams',
   );
   console.log(
-    `✓ 90-day Endless V1 verified (Q2:${quarterMacroCycles[2]} -> Q3:${quarterMacroCycles[3]} -> Q4:${quarterMacroCycles[4]}; Q2 Exams:[${quarterMilestones[2].join(', ')}], Q3 Exams:[${quarterMilestones[3].join(', ')}])`,
+    `✓ 90-day Endless V1+V2 verified (Q2:${quarterMacroCycles[2]} -> Q3:${quarterMacroCycles[3]} -> Q4:${quarterMacroCycles[4]}; Q2 Exams:[${quarterMilestones[2].join(', ')}], Q3 Exams:[${quarterMilestones[3].join(', ')}], OwnerVal=¥${state.ownerValuation.toLocaleString()})`,
   );
+}
+
+// ---------- V2 Mandatory Acceptance Helpers ----------
+function chooseRationalEndlessAction(
+  state: GameState,
+  choices: EventChoice[],
+): { choice: EventChoice; usedAd: boolean } {
+  const ev = state.currentEvent;
+  const needRatingShield = state.rating < 4.25;
+  if (ev?.id === 'endless_staff_bonus_demand') {
+    const id = state.cash >= 160000 || needRatingShield ? 'pay_staff_bonus' : 'negotiate_half_bonus';
+    const picked = choices.find((c) => c.id === id);
+    if (picked) return { choice: picked, usedAd: false };
+  }
+  if (ev?.id === 'endless_compliance_rectify') {
+    const id =
+      state.cash >= 160000 || needRatingShield ? 'rectify_full_upgrade' : 'rectify_partial_patch';
+    const picked = choices.find((c) => c.id === id);
+    if (picked) return { choice: picked, usedAd: false };
+  }
+  if (ev?.id === 'endless_pr_burst_crisis') {
+    const id =
+      state.cash >= 160000 || needRatingShield ? 'pr_crisis_all_in' : 'pr_crisis_emergency_seal';
+    const picked = choices.find((c) => c.id === id);
+    if (picked) return { choice: picked, usedAd: false };
+  }
+  return chooseEventAction(state, choices);
+}
+
+function advanceThroughEndlessDay(
+  inputState: GameState,
+  opts: {
+    allowStarBuy?: boolean;
+    allowAnnexBuy?: boolean;
+    allowScaleUpgrades?: boolean;
+    allowMaintenance?: boolean;
+    allowBridgeLoan?: boolean;
+    allowReviewReplies?: boolean;
+    allowRevival?: boolean;
+    reserveCash?: number;
+  },
+): GameState {
+  let state = inputState;
+
+  if (state.phase === 'quarter_audit') {
+    state = gameReducer(state, { type: 'CONFIRM_QUARTER_AUDIT' });
+  }
+  if (state.phase === 'quarter_start') {
+    const cardId = pickBestPolicyCardForSim(state.policyCardOptions, state.cash);
+    state = gameReducer(state, { type: 'SELECT_QUARTER_POLICY_CARD', cardId });
+  }
+  if (state.pendingQuarterBriefing) {
+    state = gameReducer(state, { type: 'DISMISS_QUARTER_BRIEFING' });
+  }
+  if (state.phase === 'gameover') return state;
+
+  if (state.pendingBankruptcy && opts.allowRevival !== false && !state.revivalUsed) {
+    state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
+  }
+  if (state.pendingBankruptcy) {
+    return gameReducer(state, { type: 'ACCEPT_BANKRUPTCY' });
+  }
+
+  state = gameReducer(state, { type: 'PROCEED_TO_DECISION' });
+  const decision = chooseSmartDecision(state);
+  state = gameReducer(state, { type: 'UPDATE_DECISION', patch: decision });
+  state = gameReducer(state, { type: 'CONFIRM_DECISION' });
+
+  const picked = chooseRationalEndlessAction(state, state.currentEvent!.choices);
+  state = gameReducer(state, {
+    type: 'RESOLVE_EVENT_CHOICE',
+    choiceId: picked.choice.id,
+    usedAd: picked.usedAd,
+  });
+
+  state = gameReducer(state, { type: 'PROCEED_TO_AUDIT' });
+  if (state.phase === 'gameover') return state;
+
+  if (state.pendingBankruptcy && opts.allowRevival !== false && !state.revivalUsed) {
+    state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
+  }
+  if (state.pendingBankruptcy) {
+    return gameReducer(state, { type: 'ACCEPT_BANKRUPTCY' });
+  }
+
+  if (opts.allowReviewReplies !== false && state.lastAudit && state.rating < 4.75) {
+    const reviews = generateNightReviews(state, state.lastAudit);
+    for (let r = 0; r < reviews.length; r++) {
+      state = gameReducer(state, { type: 'REPLY_GUEST_REVIEW', reviewIndex: r });
+    }
+  }
+
+  if (opts.allowBridgeLoan && state.cash < 10000 && !state.bridgeLoan) {
+    state = gameReducer(state, { type: 'TAKE_BRIDGE_LOAN' });
+  }
+  if (opts.allowMaintenance && state.facilityCondition < 76) {
+    state = gameReducer(state, { type: 'RUN_FACILITY_MAINTENANCE' });
+  }
+
+  const reserve = opts.reserveCash ?? 15000;
+  if (
+    opts.allowStarBuy &&
+    !state.hasStarRepositioning &&
+    state.cash >= ENDLESS_V2_BALANCE.starRepositioningCost + reserve
+  ) {
+    state = gameReducer(state, { type: 'BUY_STAR_REPOSITIONING' });
+  }
+  if (
+    opts.allowAnnexBuy &&
+    !state.hasAnnexAcquired &&
+    (!opts.allowStarBuy || state.hasStarRepositioning) &&
+    state.cash >= ENDLESS_V2_BALANCE.annexDownPayment + (opts.allowStarBuy ? reserve : 0)
+  ) {
+    state = gameReducer(state, { type: 'ACQUIRE_ANNEX_BUILDING' });
+  }
+  if (opts.allowScaleUpgrades) {
+    state = runSmartInvestments(state);
+  }
+
+  return gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
+}
+
+function playDays1To30Baseline(
+  seed: number,
+  scenarioId: ScenarioId = 'cbd_flagship',
+  personaId: PersonaId = 'ota_bd',
+): GameState {
+  let state = createInitialGameState(seed, { scenarioId, personaId, difficulty: 'standard' });
+  for (let d = 1; d <= MAX_DAYS; d++) {
+    state = gameReducer(state, { type: 'PROCEED_TO_DECISION' });
+    const decision = chooseSmartDecision(state);
+    state = gameReducer(state, { type: 'UPDATE_DECISION', patch: decision });
+    state = gameReducer(state, { type: 'CONFIRM_DECISION' });
+    const picked = chooseEventAction(state, state.currentEvent!.choices);
+    state = gameReducer(state, {
+      type: 'RESOLVE_EVENT_CHOICE',
+      choiceId: picked.choice.id,
+      usedAd: picked.usedAd,
+    });
+    state = gameReducer(state, { type: 'PROCEED_TO_AUDIT' });
+    if (state.pendingBankruptcy) state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
+    const reviews = state.lastAudit ? generateNightReviews(state, state.lastAudit) : [];
+    for (let r = 0; r < reviews.length; r++) {
+      state = gameReducer(state, { type: 'REPLY_GUEST_REVIEW', reviewIndex: r });
+    }
+    state = runSmartInvestments(state);
+    state = gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(state.phase === 'victory', `Baseline Q1 failed on seed ${seed}`);
+  return state;
+}
+
+function verifyV2AcceptanceTests() {
+  console.log('\n=== V2 Mandatory Acceptance Suite (Day 1–90 Rebalance) ===');
+
+  // ---------- Acceptance Test 1: Q1 -> Q2 ¥1M Soft Reset ----------
+  let t1 = createInitialGameState(91001, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  t1 = {
+    ...t1,
+    phase: 'victory',
+    day: 30,
+    cash: 1_000_000,
+    quarterlyNetProfit: 950_000,
+    ownerValuation: 0,
+  };
+  t1 = gameReducer(t1, { type: 'ENTER_ENDLESS_MODE' });
+  assert(t1.phase === 'quarter_audit' && t1.pendingQuarterAudit !== null, 'Test 1 must enter quarter_audit');
+  const audit1 = t1.pendingQuarterAudit!;
+  t1 = gameReducer(t1, { type: 'CONFIRM_QUARTER_AUDIT' });
+  assert(
+    t1.cash >= 250_000 && t1.cash <= 350_000,
+    `Test 1 retained Q2 cash expected [¥250,000, ¥350,000], got ¥${t1.cash.toLocaleString()}`,
+  );
+  assert(
+    t1.ownerValuation === audit1.distributionToOwner && t1.ownerValuation > 0,
+    `Test 1 ownerValuation mismatch: ${t1.ownerValuation} vs ${audit1.distributionToOwner}`,
+  );
+  assert(!Number.isNaN(t1.cash) && !Number.isNaN(t1.ownerValuation), 'Test 1 NaN guard');
+  console.log(
+    `  [PASS] Acceptance 1 (¥1M Soft Reset): Tax=-¥${audit1.corporateTax.toLocaleString()}, Dividend=+¥${audit1.distributionToOwner.toLocaleString()} -> OwnerVal=¥${t1.ownerValuation.toLocaleString()}, Retained Q2 Cash=¥${t1.cash.toLocaleString()} (in [250k, 350k])`,
+  );
+
+  // ---------- Acceptance Test 2: Annex High-Leverage Cashflow Stress (20 seeds x 60d covering all 5x12d installments) ----------
+  const runAnnexStressCohort = (scenarioId: ScenarioId, baseSeed: number) => {
+    const seeds = 20;
+    let survived = 0;
+    let dippedBelow80k = 0;
+    let minClosingCash = Infinity;
+    const deathReasons: string[] = [];
+
+    for (let i = 0; i < seeds; i++) {
+      const seed = baseSeed + i * 137;
+      let s = playDays1To30Baseline(seed, scenarioId, 'ota_bd');
+      s = gameReducer(s, { type: 'ENTER_ENDLESS_MODE' });
+      s = gameReducer(s, { type: 'CONFIRM_QUARTER_AUDIT' });
+      const card = pickBestPolicyCardForSim(s.policyCardOptions, s.cash);
+      s = gameReducer(s, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: card });
+      s = { ...s, cash: 355000, phase: 'audit' };
+      s = gameReducer(s, { type: 'ACQUIRE_ANNEX_BUILDING' });
+      s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+
+      let runMinCash = s.cash;
+      for (let step = 0; step < 60; step++) {
+        if (s.phase === 'gameover') break;
+        s = advanceThroughEndlessDay(s, {
+          allowStarBuy: false,
+          allowAnnexBuy: false,
+          allowScaleUpgrades: false,
+          allowMaintenance: true,
+          allowBridgeLoan: true,
+          allowRevival: false,
+        });
+        if (Number.isFinite(s.cash)) {
+          runMinCash = Math.min(runMinCash, s.cash);
+        }
+        if (s.phase === 'gameover') break;
+      }
+
+      minClosingCash = Math.min(minClosingCash, runMinCash);
+      if (runMinCash < 80_000) dippedBelow80k += 1;
+      if (s.phase !== 'gameover') {
+        survived += 1;
+      } else {
+        deathReasons.push(
+          `s${i + 1}@D${s.day}(${s.boardFireReason ?? (s.cash < 0 ? 'bankrupt' : 'end')},min¥${runMinCash})`,
+        );
+      }
+    }
+    return { seeds, survived, survivalRate: survived / seeds, dippedBelow80k, minClosingCash, deathReasons };
+  };
+
+  const t2OldTown = runAnnexStressCohort('old_town', 62001);
+  console.log(
+    `  [DATA] Acceptance 2 (old_town Annex 60d Leverage x20): Survived=${t2OldTown.survived}/${t2OldTown.seeds} (${(t2OldTown.survivalRate * 100).toFixed(1)}%, target 50%-85%), Below¥80k=${t2OldTown.dippedBelow80k}/${t2OldTown.seeds} (minCash=¥${t2OldTown.minClosingCash.toLocaleString()})`,
+  );
+  if (t2OldTown.deathReasons.length > 0) {
+    console.log(`         old_town Casualties: ${t2OldTown.deathReasons.join(', ')}`);
+  }
+
+  const t2Cbd = runAnnexStressCohort('cbd_flagship', 62001);
+  console.log(
+    `  [INFO] Acceptance 2 Supplemental (cbd_flagship x20): Survived=${t2Cbd.survived}/${t2Cbd.seeds} (${(t2Cbd.survivalRate * 100).toFixed(1)}%), Below¥80k=${t2Cbd.dippedBelow80k}/${t2Cbd.seeds} (minCash=¥${t2Cbd.minClosingCash.toLocaleString()})`,
+  );
+
+  // ---------- Acceptance Test 3: Expert GOP Margin vs Redline (Day 31–90: 10 seeds old_town + 10 seeds cbd_flagship = 80 checks) ----------
+  const runGopCohort = (scenarioId: ScenarioId, baseSeed: number) => {
+    const seeds = 10;
+    const samples: number[] = [];
+    let survived = 0;
+    const deathReasons: string[] = [];
+
+    for (let i = 0; i < seeds; i++) {
+      const seed = baseSeed + i * 211;
+      let s = playDays1To30Baseline(seed, scenarioId, 'ota_bd');
+      s = gameReducer(s, { type: 'ENTER_ENDLESS_MODE' });
+
+      for (let d = 31; d <= 90; d++) {
+        s = advanceThroughEndlessDay(s, {
+          allowStarBuy: true,
+          allowAnnexBuy: false,
+          allowScaleUpgrades: true,
+          allowMaintenance: true,
+          allowBridgeLoan: true,
+          reserveCash: 25000,
+        });
+        if (s.phase === 'gameover') break;
+        const cyc = ((d - 1) % 30) + 1;
+        if ((cyc === 15 || cyc === 30) && s.lastGopMargin !== null) {
+          samples.push(s.lastGopMargin);
+        }
+      }
+      if (s.phase !== 'gameover') {
+        survived += 1;
+      } else {
+        deathReasons.push(
+          `s${i + 1}@D${s.day}(${s.boardFireReason ?? 'bankrupt'},cash=¥${s.cash},rep=${s.rating.toFixed(2)})`,
+        );
+      }
+    }
+    const avg = samples.length > 0 ? samples.reduce((a, b) => a + b, 0) / samples.length : 0;
+    return { seeds, survived, samples, avg, deathReasons };
+  };
+
+  const t3OldTown = runGopCohort('old_town', 73001);
+  const t3Cbd = runGopCohort('cbd_flagship', 73001);
+  const allGopSamples = [...t3OldTown.samples, ...t3Cbd.samples];
+  const avgGopMargin =
+    allGopSamples.length > 0
+      ? allGopSamples.reduce((a, b) => a + b, 0) / allGopSamples.length
+      : 0;
+  const gopMarginGap = avgGopMargin - ENDLESS_V2_BALANCE.gopMinMargin;
+  console.log(
+    `  [DATA] Acceptance 3 (Expert 15d GOP D31-D90 x20 = ${allGopSamples.length} checks): old_town=${(t3OldTown.avg * 100).toFixed(2)}% (${t3OldTown.survived}/10), cbd_flagship=${(t3Cbd.avg * 100).toFixed(2)}% (${t3Cbd.survived}/10), Combined AvgGOP=${(avgGopMargin * 100).toFixed(2)}% vs Min=${(ENDLESS_V2_BALANCE.gopMinMargin * 100).toFixed(1)}% (gap +${(gopMarginGap * 100).toFixed(2)}pp, need >= +5.0pp)`,
+  );
+  if (t3OldTown.deathReasons.length > 0 || t3Cbd.deathReasons.length > 0) {
+    console.log(
+      `         T3 Casualties: ${[...t3OldTown.deathReasons, ...t3Cbd.deathReasons].join(', ')}`,
+    );
+  }
+
+  // ---------- Acceptance Test 4: Idle Hoarder vs Active Investor (Day 1–90) ----------
+  const TEST4_SEED = 84001;
+  let idleState = playDays1To30Baseline(TEST4_SEED, 'cbd_flagship', 'ota_bd');
+  let activeState = { ...idleState };
+
+  idleState = gameReducer(idleState, { type: 'ENTER_ENDLESS_MODE' });
+  activeState = gameReducer(activeState, { type: 'ENTER_ENDLESS_MODE' });
+
+  let idleMaxDecay = 0;
+  let idleSwept = false;
+  let idleBoardAlertOrFire = false;
+  let activeFailInfo = '';
+
+  for (let d = 31; d <= 90; d++) {
+    if (idleState.phase !== 'gameover') {
+      idleState = advanceThroughEndlessDay(idleState, {
+        allowStarBuy: false,
+        allowAnnexBuy: false,
+        allowScaleUpgrades: false,
+        allowMaintenance: true,
+        allowBridgeLoan: false,
+      });
+      idleMaxDecay = Math.max(idleMaxDecay, getStarRepositioningDemandDecay(idleState));
+      if (
+        idleState.morningAlerts.some(
+          (a) => a.zh.includes('资金调拨') || a.zh.includes('GOP 警告') || a.zh.includes('摘牌'),
+        )
+      ) {
+        idleSwept = idleSwept || idleState.morningAlerts.some((a) => a.zh.includes('资金调拨'));
+        idleBoardAlertOrFire = true;
+      }
+      if (idleState.boardFireReason) idleBoardAlertOrFire = true;
+    }
+
+    if (activeState.phase !== 'gameover') {
+      const prevCash = activeState.cash;
+      activeState = advanceThroughEndlessDay(activeState, {
+        allowStarBuy: true,
+        allowAnnexBuy: true,
+        allowScaleUpgrades: true,
+        allowMaintenance: true,
+        allowBridgeLoan: true,
+        reserveCash: 80000,
+      });
+      if (activeState.phase === 'gameover' && !activeFailInfo) {
+        activeFailInfo = `died@D${activeState.day} prevCash=${prevCash} endCash=${activeState.cash} fire=${activeState.boardFireReason} rep=${activeState.rating} cond=${activeState.facilityCondition}`;
+      }
+    }
+  }
+
+  if (idleState.phase === 'quarter_audit') {
+    idleState = gameReducer(idleState, { type: 'CONFIRM_QUARTER_AUDIT' });
+  }
+  if (activeState.phase === 'quarter_audit') {
+    activeState = gameReducer(activeState, { type: 'CONFIRM_QUARTER_AUDIT' });
+  }
+
+  console.log(
+    `  [DATA] Acceptance 4 (Idle vs Active D31-D90): Idle[D${idleState.day}, fired=${idleState.boardFireReason ?? 'none'}, maxStarDecay=${Math.round(idleMaxDecay * 100)}%, swept=${idleSwept}, OwnerVal=¥${idleState.ownerValuation.toLocaleString()}] vs Active[D${activeState.day}, star=${activeState.hasStarRepositioning}, annex=${activeState.hasAnnexAcquired}, fired=${activeState.boardFireReason ?? 'none'}, OwnerVal=¥${activeState.ownerValuation.toLocaleString()}] ${activeFailInfo}`,
+  );
+
+  // Enforce Hard Assertions on Tests 2, 3, 4
+  assert(
+    t2OldTown.survivalRate >= 0.5 && t2OldTown.survivalRate <= 0.85,
+    `Acceptance 2 failed: old_town survival ${(t2OldTown.survivalRate * 100).toFixed(1)}% outside [50%, 85%]`,
+  );
+  assert(
+    t2OldTown.dippedBelow80k >= 1,
+    `Acceptance 2 failed: never dipped below ¥80,000 closing cash (min=¥${t2OldTown.minClosingCash})`,
+  );
+  assert(
+    gopMarginGap >= 0.05,
+    `Acceptance 3 failed: Avg 15d GOP ${(avgGopMargin * 100).toFixed(2)}% not >= min ${(ENDLESS_V2_BALANCE.gopMinMargin * 100).toFixed(1)}% + 5pp`,
+  );
+  assert(
+    idleBoardAlertOrFire || idleMaxDecay > 0 || idleSwept,
+    'Acceptance 4 failed: Idle strategy never triggered decay/sweep/board penalty',
+  );
+  assert(
+    idleState.ownerValuation < activeState.ownerValuation,
+    `Acceptance 4 failed: Idle ownerValuation (${idleState.ownerValuation}) not below Active (${activeState.ownerValuation})`,
+  );
+  console.log('✓ ALL 4 Mandatory V2 Acceptance Tests PASSED!');
 }
 
 function runCombo(
@@ -648,6 +1067,9 @@ function runCombo(
   let state = createInitialGameState(seed, { scenarioId, personaId, difficulty });
 
   for (let d = 1; d <= 45; d++) {
+    if (state.phase === 'quarter_audit') {
+      state = gameReducer(state, { type: 'CONFIRM_QUARTER_AUDIT' });
+    }
     if (state.phase === 'quarter_start') {
       const pick = pickBestPolicyCardForSim(state.policyCardOptions, state.cash);
       state = gameReducer(state, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: pick });
@@ -691,6 +1113,7 @@ function runCombo(
     );
 
     state = gameReducer(state, { type: 'PROCEED_TO_AUDIT' });
+    if (state.phase === 'gameover') break;
     if (state.pendingBankruptcy) {
       if (!state.revivalUsed) {
         state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
@@ -707,9 +1130,11 @@ function runCombo(
       state = gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
       if (state.phase === 'victory') {
         state = gameReducer(state, { type: 'ENTER_ENDLESS_MODE' });
+        assert(state.phase === 'quarter_audit', 'Day 31 transition must enter quarter_audit');
+        state = gameReducer(state, { type: 'CONFIRM_QUARTER_AUDIT' });
         assert(
           state.day === 31 && state.quarter === 2 && state.phase === 'quarter_start',
-          'Day 31 Endless V1 transition failed',
+          'Day 31 Endless V1+V2 transition failed',
         );
       }
     } else {
@@ -722,11 +1147,12 @@ function runCombo(
   return buildFinalReport(state);
 }
 
-console.log('Running targeted persona & Endless V1 assertions...');
+console.log('Running targeted persona & Endless V1/V2 assertions...');
 verifySpecificPersonaHooks();
 verifyEndlessV1Boundaries();
 verifyEndlessV1NinetyDays();
-console.log('✓ All persona & Endless V1 boundaries verified!\n');
+verifyV2AcceptanceTests();
+console.log('✓ All persona & Endless V1/V2 boundaries verified!\n');
 
 console.log('Running 4 Scenarios x 4 Personas (16 combos, Days 1–45)...');
 let totalPass = 0;

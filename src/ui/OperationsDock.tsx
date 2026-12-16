@@ -1,3 +1,4 @@
+import { hasEndlessTitle } from '../data/endlessTitles';
 import {
   ADR_STEP,
   MAX_ADR,
@@ -268,10 +269,13 @@ export function OperationsDock({
         {preview.otaLocked && (
           <div
             id="tycoon-ota-lock-notice"
+            data-lock-reason={hasEndlessTitle(state, 'ota_terminator') ? 'ota_terminator' : 'tycoon'}
             className="pill amber"
             style={{ whiteSpace: 'normal', lineHeight: 1.35 }}
           >
-            🏢 {pickText(UI_TEXT.tycoonOtaNotice, lang)}
+            {hasEndlessTitle(state, 'ota_terminator')
+              ? `⚔️ ${pickText(UI_TEXT.otaTerminatorNotice, lang)}`
+              : `🏢 ${pickText(UI_TEXT.tycoonOtaNotice, lang)}`}
           </div>
         )}
 

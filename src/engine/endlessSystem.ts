@@ -1,3 +1,8 @@
+import { getEndlessTitleModifiers } from '../data/endlessTitles';
+import {
+  computeDynamicCrisisPenalty,
+  computeDynamicStaffBonusDemand,
+} from '../data/endlessV2';
 import {
   ENDLESS_MILESTONE_EVENTS,
   MACRO_CYCLES,
@@ -299,6 +304,7 @@ export function resolveMilestoneChoice(
   newModifiers: ActiveModifier[];
   newDeferredCash?: DeferredCashItem;
   newOtaQuotaCommitment?: OtaQuotaCommitment;
+  isLargeEndlessCrisis: boolean;
   rngState: number;
 } {
   const choice = ev.choices.find((c) => c.id === choiceId) ?? ev.choices[0];
@@ -333,9 +339,41 @@ export function resolveMilestoneChoice(
   }
 
   const eff = branch.effect;
+  const titleMods = getEndlessTitleModifiers(state);
+  let resolvedCash = eff.cash ?? 0;
+  let resolvedRating = eff.reputation ?? 0;
+
+  if (state.isEndless && resolvedCash < 0) {
+    if (ev.id === 'surprise_inspection') {
+      const baseFine = computeDynamicCrisisPenalty(state, 'compliance');
+      resolvedCash =
+        choice.id === 'insp_emergency_fix'
+          ? -Math.round(baseFine * 0.6)
+          : -baseFine;
+    } else if (ev.id === 'headhunter_poach') {
+      const baseBonus = computeDynamicStaffBonusDemand(state);
+      resolvedCash =
+        choice.id === 'poach_replace'
+          ? -Math.round(baseBonus * 0.6)
+          : -baseBonus;
+    } else if (ev.id === 'bank_stress_test') {
+      const baseFine = computeDynamicCrisisPenalty(state, 'compliance');
+      resolvedCash =
+        choice.id === 'bank_austerity'
+          ? -Math.round(baseFine * 0.35)
+          : -baseFine;
+    } else if (ev.id === 'ota_renewal') {
+      resolvedCash = -Math.round(computeDynamicCrisisPenalty(state, 'compliance') * 0.5);
+    }
+  }
+
+  if (state.isEndless && titleMods.staffMoraleSensitive && resolvedRating < 0) {
+    resolvedRating = Math.round(resolvedRating * 1.2 * 100) / 100;
+  }
+
   const dayEffects: ResolvedDayEffects = {
-    eventCashDelta: eff.cash ?? 0,
-    ratingDelta: eff.reputation ?? 0,
+    eventCashDelta: resolvedCash,
+    ratingDelta: resolvedRating,
     otaScoreDelta: eff.otaScore ?? 0,
     otaRelationDelta: eff.otaRelation ?? 0,
     facilityConditionDelta: eff.facilityCondition ?? 0,
@@ -400,15 +438,31 @@ export function resolveMilestoneChoice(
     });
   }
 
+  let deferredAmount = eff.deferredCashChange?.amount ?? 0;
+  if (
+    eff.deferredCashChange &&
+    ev.id === 'bank_stress_test' &&
+    choice.id === 'bank_bridge_loan' &&
+    eff.cash &&
+    titleMods.bridgeLoanInterestMultiplier < 1
+  ) {
+    const principal = Math.abs(eff.cash);
+    const baseInterest = Math.max(0, Math.abs(eff.deferredCashChange.amount) - principal);
+    deferredAmount = -(
+      principal + Math.round(baseInterest * titleMods.bridgeLoanInterestMultiplier)
+    );
+  }
+
   const newDeferredCash: DeferredCashItem | undefined = eff.deferredCashChange
     ? {
-        amount: eff.deferredCashChange.amount,
+        amount: deferredAmount,
         dueDay: state.day + eff.deferredCashChange.dueInDays,
         label: choice.label.zh,
         labelI18n: {
           zh: `${ev.title.zh} · 到期自动划扣`,
           en: `${ev.title.en} · Scheduled Settlement`,
         },
+        kind: choice.id === 'bank_bridge_loan' ? 'bridge_loan' : 'other',
       }
     : undefined;
 
@@ -515,6 +569,12 @@ export function resolveMilestoneChoice(
     newModifiers,
     newDeferredCash,
     newOtaQuotaCommitment,
+    isLargeEndlessCrisis: Boolean(
+      state.isEndless &&
+        (dayEffects.eventCashDelta <= -25000 ||
+          ev.id === 'surprise_inspection' ||
+          ev.id === 'headhunter_poach'),
+    ),
     rngState,
   };
 }

@@ -3,11 +3,13 @@ import type { FinalGrade, FinalReportData, GameState, HallOfFameRecord } from '.
 import type { Language } from '../i18n';
 import { createStore } from './createStore';
 
-export const META_STORAGE_KEY = 'revpar_tycoon_meta_v1';
+export const META_STORAGE_KEY = 'revpar_tycoon_meta_v2';
+export const LEGACY_META_STORAGE_KEY = 'revpar_tycoon_meta_v1';
 
 export interface EndlessRecord {
   maxDays: number;
   maxNetWorth: number;
+  maxOwnerValuation?: number;
   bestQuarter: number;
   dateISO: string;
 }
@@ -26,6 +28,7 @@ export interface MetaState {
   toggleUnlockAllTestMode: () => void;
   setUnlockAllTestMode: (enabled: boolean) => void;
   isScenarioUnlocked: (id: ScenarioId) => boolean;
+  unlockEndlessTitles: (titles: string[]) => void;
   recordRunOutcome: (
     report: FinalReportData,
     state: GameState,
@@ -71,7 +74,9 @@ function loadMetaSnapshot(): PersistedMetaSnapshot {
   const defaults = defaultMetaSnapshot();
   try {
     if (typeof window === 'undefined' || !window.localStorage) return defaults;
-    const raw = window.localStorage.getItem(META_STORAGE_KEY);
+    const rawV2 = window.localStorage.getItem(META_STORAGE_KEY);
+    const rawLegacy = rawV2 ? null : window.localStorage.getItem(LEGACY_META_STORAGE_KEY);
+    const raw = rawV2 ?? rawLegacy;
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<PersistedMetaSnapshot>;
     const unlocked = Array.isArray(parsed.unlockedScenarioIds)
@@ -79,7 +84,7 @@ function loadMetaSnapshot(): PersistedMetaSnapshot {
       : [];
     if (!unlocked.includes('old_town')) unlocked.unshift('old_town');
 
-    return {
+    const snapshot: PersistedMetaSnapshot = {
       language: parsed.language === 'en' ? 'en' : 'zh',
       unlockedScenarioIds: Array.from(new Set(unlocked)),
       unlockAllTestMode: Boolean(parsed.unlockAllTestMode),
@@ -94,6 +99,10 @@ function loadMetaSnapshot(): PersistedMetaSnapshot {
           : {},
       hallOfFame: Array.isArray(parsed.hallOfFame) ? parsed.hallOfFame : [],
     };
+    if (!rawV2 && rawLegacy) {
+      window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(snapshot));
+    }
+    return snapshot;
   } catch {
     return defaults;
   }
@@ -163,6 +172,21 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
       return s.unlockedScenarioIds.includes(id);
     },
 
+    unlockEndlessTitles: (titles) => {
+      if (titles.length === 0) return;
+      updateAndPersist((prev) => {
+        const titleSet = new Set<string>(prev.unlockedTitles);
+        let changed = false;
+        for (const t of titles) {
+          if (t && !titleSet.has(t)) {
+            titleSet.add(t);
+            changed = true;
+          }
+        }
+        return changed ? { unlockedTitles: Array.from(titleSet) } : {};
+      });
+    },
+
     recordRunOutcome: (report, state, achievementTitles = []) => {
       updateAndPersist((prev) => {
         const unlockedSet = new Set<ScenarioId>(prev.unlockedScenarioIds);
@@ -189,10 +213,15 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
           const currentRec = endlessRecords[state.scenarioId];
           const maxDays = Math.max(currentRec?.maxDays ?? 0, report.daysSurvived);
           const maxNetWorth = Math.max(currentRec?.maxNetWorth ?? 0, report.totalWealth);
+          const maxOwnerValuation = Math.max(
+            currentRec?.maxOwnerValuation ?? 0,
+            report.ownerValuation ?? 0,
+          );
           const bestQuarter = Math.max(currentRec?.bestQuarter ?? 1, state.quarter);
           endlessRecords[state.scenarioId] = {
             maxDays,
             maxNetWorth,
+            maxOwnerValuation,
             bestQuarter,
             dateISO: new Date().toISOString(),
           };
@@ -211,6 +240,7 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
           title: `${SCENARIOS[state.scenarioId].name.zh} · ${report.title}`,
           daysSurvived: report.daysSurvived,
           endingCash: report.endingCash,
+          ownerValuation: report.ownerValuation,
           avgRevPAR: report.avgRevPAR,
           score: report.score,
           totalWealth: report.totalWealth,

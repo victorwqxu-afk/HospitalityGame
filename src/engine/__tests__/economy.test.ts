@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { getEndlessTitleModifiers } from '../../data/endlessTitles';
 import { ENDLESS_MILESTONE_EVENTS } from '../../data/endlessV1';
+import {
+  applySoftCap,
+  ENDLESS_V2_BALANCE,
+  getStarRepositioningDemandDecay,
+} from '../../data/endlessV2';
 import { PERSONAS } from '../../data/personas';
 import { SCENARIOS } from '../../data/scenarios';
 import { useGameStore } from '../../store/useGameStore';
 import { useMetaStore } from '../../store/useMetaStore';
 import { sanitizeSavedRun } from '../../platform/mockAdapter';
 import { evaluateAchievements } from '../achievements';
+import { evaluateDailyBoardKpi, evaluateIdleCashAssessment } from '../boardKpi';
 import {
   BRIDGE_LOAN_PRINCIPAL,
   BRIDGE_LOAN_REPAY,
@@ -18,8 +25,11 @@ import {
   calculateBaseDemand,
   calculatePriceElasticity,
   estimateDecisionPreview,
+  getEffectiveBaseFairPrice,
+  isOtaLocked,
   simulateDaySettlement,
 } from '../economy';
+import { computeQuarterAudit } from '../endlessAudit';
 import {
   endlessMilestoneToGameEvent,
   getEndlessDailyModifiers,
@@ -244,6 +254,9 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     s = { ...s, phase: 'victory', day: 30, cash: 55000 };
 
     s = gameReducer(s, { type: 'ENTER_ENDLESS_MODE' });
+    expect(s.phase).toBe('quarter_audit');
+    expect(s.pendingQuarterAudit?.completedQuarter).toBe(1);
+    s = gameReducer(s, { type: 'CONFIRM_QUARTER_AUDIT' });
     expect(s.isEndless).toBe(true);
     expect(s.day).toBe(31);
     expect(s.quarter).toBe(2);
@@ -271,9 +284,11 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     const q2Settle = simulateDaySettlement(cleanQ2, { adr: 320, otaQuota: 30, acceptGroup: false });
     expect(q2Settle.audit.fc).toBe(Math.round(SCENARIOS.old_town.dailyFixedCost * 1.12));
 
-    // Jump to Day 60 audit -> advance to Day 61 -> Q3 enters quarter_start with different Macro Cycle
+    // Jump to Day 60 audit -> advance to Day 61 -> enters quarter_audit -> confirms to quarter_start
     s = { ...s, day: 60, phase: 'audit', pendingQuarterBriefing: null };
     s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.phase).toBe('quarter_audit');
+    s = gameReducer(s, { type: 'CONFIRM_QUARTER_AUDIT' });
     expect(s.day).toBe(61);
     expect(s.quarter).toBe(3);
     expect(s.phase).toBe('quarter_start');
@@ -342,13 +357,13 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     );
     expect(wolfSettle.audit.ancillaryProfit).toBe(wolfSettle.audit.roomsSold * 40);
 
-    // 5. Surprise Inspection conditionCheck (facility >= 75 passes, < 75 fails with tempClosedRooms)
+    // 5. Surprise Inspection conditionCheck (V2 scales crisis fine dynamically: max(50k, 25% cash))
     const inspRaw = ENDLESS_MILESTONE_EVENTS.find((e) => e.id === 'surprise_inspection')!;
     const inspPass = resolveMilestoneChoice({ ...endlessBase, facilityCondition: 80 }, inspRaw, 'insp_face_it');
     const inspFail = resolveMilestoneChoice({ ...endlessBase, facilityCondition: 60 }, inspRaw, 'insp_face_it');
     expect(inspPass.dayEffects.ratingDelta).toBeCloseTo(0.35, 3);
     expect(inspPass.newModifiers).toHaveLength(0);
-    expect(inspFail.dayEffects.eventCashDelta).toBe(-6500);
+    expect(inspFail.dayEffects.eventCashDelta).toBe(-50000);
     expect(inspFail.newModifiers[0]?.tempClosedRooms).toBe(8);
 
     // 6. Legacy v2 endless save migrates cleanly into Endless V1 via sanitizeSavedRun
@@ -449,5 +464,187 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     }
     expect(s.phase).toBe('victory');
     expect(s.history).toHaveLength(MAX_DAYS);
+  });
+
+  it('enforces Endless V2 soft caps, quarter audit dividend sweep, and proportional costs', () => {
+    // 1. Soft cap math
+    expect(applySoftCap(2.0, 2.2, 0.35)).toBe(2.0);
+    expect(applySoftCap(3.2, 2.2, 0.35)).toBeCloseTo(2.55, 6);
+
+    const base = createInitialGameState(4101, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    const highFair = {
+      ...base,
+      ownedUpgrades: ['mattress', 'smart_laundry', 'vip_lounge', 'direct_miniapp', 'lobby_coffee'] as typeof base.ownedUpgrades,
+      renovationLevel: 3,
+      hasStarRepositioning: true,
+    };
+    const rawTotalBonus = 60 + 135 + 180; // upgrades(20+15+25) + reno3(35+45+55) + star(180) = 375 -> 240 + 135 * 0.55 = 314.25 -> 300 + 314.25 = 614
+    expect(rawTotalBonus).toBe(375);
+    expect(getEffectiveBaseFairPrice(highFair)).toBe(614);
+
+    // 2. Compute Quarter Audit exact distribution (¥1M cash, ¥950k profit)
+    const qAudit = computeQuarterAudit(
+      { cash: 1000000, quarterlyNetProfit: 950000, ownerValuation: 0 },
+      1,
+      2,
+      31,
+    );
+    expect(qAudit.corporateTax).toBe(237500);
+    expect(qAudit.cashAfterTax).toBe(762500);
+    expect(qAudit.distributionToOwner).toBe(428750);
+    expect(qAudit.retainedCash).toBe(333750);
+    expect(qAudit.ownerValuationAfter).toBe(428750);
+
+    // 3. Proportional costs: Q1 = 0, Q2 Endless > 0 including >100 member CRM maintenance
+    const q1Settle = simulateDaySettlement(
+      { ...base, memberPool: 150 },
+      { adr: 300, otaQuota: 30, acceptGroup: false },
+    );
+    expect(q1Settle.audit.turnoverRent).toBe(0);
+    expect(q1Settle.audit.ffeReserve).toBe(0);
+    expect(q1Settle.audit.crmMaintenanceCost).toBe(0);
+
+    const q2Settle = simulateDaySettlement(
+      { ...base, isEndless: true, day: 35, quarter: 2, memberPool: 150 },
+      { adr: 300, otaQuota: 30, acceptGroup: false },
+    );
+    expect(q2Settle.audit.turnoverRent).toBe(
+      Math.round(q2Settle.audit.grossRevenue * ENDLESS_V2_BALANCE.turnoverRentRate),
+    );
+    expect(q2Settle.audit.ffeReserve).toBe(
+      Math.round(q2Settle.audit.grossRevenue * ENDLESS_V2_BALANCE.ffeReserveRate),
+    );
+    expect(q2Settle.audit.crmMaintenanceCost).toBe(50 * ENDLESS_V2_BALANCE.crmCostPerExtraMember);
+  });
+
+  it('triggers Board KPI redlines, Heavy Assets, OTA Terminator title, and migrates v3 saves safely', () => {
+    const base = createInitialGameState(5202, { scenarioId: 'old_town', personaId: 'ota_bd' });
+
+    // 1. 15-day GOP warning deducts trust -> zero trust fires CEO
+    const lowGopCheck = evaluateDailyBoardKpi(
+      {
+        isEndless: true,
+        day: 45,
+        boardTrust: 1,
+        consecutiveLossDays: 0,
+        brandRedlineDays: 0,
+        rolling15dStats: { grossRevenue: 100000, netProfit: -5000, daysCounted: 14 },
+        lastGopMargin: null,
+        consecutiveHighGopChecks: 0,
+      },
+      { grossRevenue: 10000, operatingProfit: -1000 },
+      4.5,
+      80,
+    );
+    expect(lowGopCheck.boardTrust).toBe(0);
+    expect(lowGopCheck.firedReason).toBe('gop_trust_zero');
+
+    // 2. Consecutive 5-day loss fires immediately
+    const lossFire = evaluateDailyBoardKpi(
+      {
+        isEndless: true,
+        day: 39,
+        boardTrust: 2,
+        consecutiveLossDays: 4,
+        brandRedlineDays: 0,
+        rolling15dStats: { grossRevenue: 20000, netProfit: -2000, daysCounted: 8 },
+        lastGopMargin: null,
+        consecutiveHighGopChecks: 0,
+      },
+      { grossRevenue: 4000, operatingProfit: -500 },
+      4.4,
+      85,
+    );
+    expect(lossFire.firedReason).toBe('consecutive_loss');
+
+    // 3. Brand redline (<4.0 rating or <50% condition for 3 consecutive days)
+    const brandFire = evaluateDailyBoardKpi(
+      {
+        isEndless: true,
+        day: 37,
+        boardTrust: 2,
+        consecutiveLossDays: 0,
+        brandRedlineDays: 2,
+        rolling15dStats: { grossRevenue: 40000, netProfit: 10000, daysCounted: 6 },
+        lastGopMargin: null,
+        consecutiveHighGopChecks: 0,
+      },
+      { grossRevenue: 8000, operatingProfit: 3000 },
+      3.9,
+      80,
+    );
+    expect(brandFire.firedReason).toBe('brand_delisted');
+
+    // 4. 7-day Idle Cash (>500k) sweeps 40% & credits 50% to ownerValuation, -1 trust
+    const idleSweep = evaluateIdleCashAssessment({
+      isEndless: true,
+      cash: 600000,
+      ownerValuation: 100000,
+      boardTrust: 2,
+      idleCashDays: 6,
+      hasStarRepositioning: false,
+      hasAnnexAcquired: false,
+    });
+    expect(idleSweep.sweptAmount).toBe(240000);
+    expect(idleSweep.nextCash).toBe(360000);
+    expect(idleSweep.nextOwnerValuation).toBe(220000);
+    expect(idleSweep.nextBoardTrust).toBe(1);
+
+    // 5. Star demand decay stops on purchase; Annex adds +20 rooms & queues 5 installments
+    expect(getStarRepositioningDemandDecay({ isEndless: true, day: 31, hasStarRepositioning: false })).toBe(0);
+    expect(getStarRepositioningDemandDecay({ isEndless: true, day: 51, hasStarRepositioning: false })).toBeCloseTo(0.3, 4);
+    expect(getStarRepositioningDemandDecay({ isEndless: true, day: 71, hasStarRepositioning: false })).toBeCloseTo(0.45, 4);
+
+    let heavyState: typeof base = {
+      ...base,
+      isEndless: true,
+      phase: 'audit',
+      day: 32,
+      cash: 900000,
+      facilityCondition: 60,
+    };
+    heavyState = gameReducer(heavyState, { type: 'BUY_STAR_REPOSITIONING' });
+    expect(heavyState.hasStarRepositioning).toBe(true);
+    expect(heavyState.facilityCondition).toBe(100);
+    expect(heavyState.ownerValuation).toBe(ENDLESS_V2_BALANCE.starRepositioningValuationBonus);
+    expect(getStarRepositioningDemandDecay(heavyState)).toBe(0);
+
+    heavyState = gameReducer(heavyState, { type: 'ACQUIRE_ANNEX_BUILDING' });
+    expect(heavyState.hasAnnexAcquired).toBe(true);
+    expect(heavyState.ownerValuation).toBe(
+      ENDLESS_V2_BALANCE.starRepositioningValuationBonus +
+        ENDLESS_V2_BALANCE.annexDownPaymentValuationBonus,
+    );
+    expect(getTotalRooms(heavyState)).toBe(SCENARIOS.old_town.totalRooms + 20);
+    expect(heavyState.deferredCashQueue.filter((i) => i.kind === 'annex_mortgage')).toHaveLength(5);
+
+    // 6. OTA Terminator title locks OTA & boosts member demand / fair rate / CRM
+    const termState = {
+      ...base,
+      isEndless: true,
+      day: 45,
+      activeEndlessTitles: ['ota_terminator'] as typeof base.activeEndlessTitles,
+    };
+    expect(isOtaLocked(termState)).toBe(true);
+    expect(getEndlessTitleModifiers(termState).crmCostMultiplier).toBeCloseTo(1.3, 4);
+    expect(getEffectiveBaseFairPrice(termState)).toBe(Math.round(base.fairPrice * 1.12));
+
+    // 7. V3 save migration defaults cleanly
+    const v3Mock = {
+      ...base,
+      day: 34,
+      quarter: 2,
+      isEndless: true,
+      schedule: [...base.schedule, ...base.schedule],
+    } as Record<string, unknown>;
+    delete v3Mock.ownerValuation;
+    delete v3Mock.boardTrust;
+    delete v3Mock.rolling15dStats;
+    delete v3Mock.activeEndlessTitles;
+    const migrated = sanitizeSavedRun(v3Mock);
+    expect(migrated).not.toBeNull();
+    expect(migrated!.ownerValuation).toBe(0);
+    expect(migrated!.boardTrust).toBe(ENDLESS_V2_BALANCE.initialBoardTrust);
+    expect(migrated!.activeEndlessTitles).toEqual([]);
   });
 });

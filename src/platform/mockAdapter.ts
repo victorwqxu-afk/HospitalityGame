@@ -1,17 +1,26 @@
+import { ENDLESS_TITLES } from '../data/endlessTitles';
+import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
 import { PERSONAS, type PersonaId } from '../data/personas';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
 import { ENDLESS_FC_INFLATION_RATE, INITIAL_FACILITY_CONDITION } from '../engine/constants';
 import type {
   AdPlacement,
+  BoardFireReason,
   DeferredCashItem,
+  EndlessTitleId,
   GameState,
   HallOfFameRecord,
   OtaQuotaCommitment,
+  QuarterAuditReport,
+  Rolling15dStats,
 } from '../engine/types';
 import type { MockAdRequester, PlatformBridge, RewardedAdResult } from './types';
 
-export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v3';
-export const LEGACY_RUN_STORAGE_KEYS = ['revpar_tycoon_active_run_v2'] as const;
+export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v4';
+export const LEGACY_RUN_STORAGE_KEYS = [
+  'revpar_tycoon_active_run_v3',
+  'revpar_tycoon_active_run_v2',
+] as const;
 export const RECORDS_STORAGE_KEY = 'revpar_tycoon_hall_of_fame_v2';
 
 export function saveLocalRun(state: GameState): void {
@@ -86,8 +95,39 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     ? parsed.policyCardOptions.filter((id): id is string => typeof id === 'string')
     : [];
 
+  const hasAnnexAcquired = Boolean(parsed.hasAnnexAcquired);
+  const hasStarRepositioning = Boolean(parsed.hasStarRepositioning);
+  const activeEndlessTitles: EndlessTitleId[] = Array.isArray(parsed.activeEndlessTitles)
+    ? Array.from(
+        new Set(
+          parsed.activeEndlessTitles.filter(
+            (id): id is EndlessTitleId => typeof id === 'string' && id in ENDLESS_TITLES,
+          ),
+        ),
+      )
+    : [];
+
+  const rawAudit = parsed.pendingQuarterAudit;
+  const pendingQuarterAudit: QuarterAuditReport | null =
+    rawAudit &&
+    typeof rawAudit === 'object' &&
+    typeof rawAudit.completedQuarter === 'number' &&
+    Number.isFinite(rawAudit.completedQuarter) &&
+    typeof rawAudit.nextQuarter === 'number' &&
+    Number.isFinite(rawAudit.nextQuarter) &&
+    typeof rawAudit.nextDay === 'number' &&
+    Number.isFinite(rawAudit.nextDay) &&
+    typeof rawAudit.retainedCash === 'number' &&
+    Number.isFinite(rawAudit.retainedCash) &&
+    typeof rawAudit.ownerValuationAfter === 'number' &&
+    Number.isFinite(rawAudit.ownerValuationAfter)
+      ? rawAudit
+      : null;
+
   let phase = parsed.phase ?? 'morning';
-  if (phase === 'quarter_start' && policyCardOptions.length === 0) {
+  if (phase === 'quarter_audit' && !pendingQuarterAudit) {
+    phase = 'morning';
+  } else if (phase === 'quarter_start' && policyCardOptions.length === 0) {
     phase = 'morning';
   } else if (phase === 'event' && !parsed.currentEvent) {
     phase = 'decision';
@@ -95,15 +135,17 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     phase = 'morning';
   }
 
-  const maxRooms = baseTotalRooms + extraRooms;
+  const maxRooms =
+    baseTotalRooms + extraRooms + (hasAnnexAcquired ? ENDLESS_V2_BALANCE.annexAddedRooms : 0);
   const rawDecision = parsed.currentDecision;
   const adr =
     rawDecision && typeof rawDecision.adr === 'number' && Number.isFinite(rawDecision.adr)
       ? Math.max(120, Math.min(1400, Math.round(rawDecision.adr)))
       : scenario.initialFairPrice;
   const otaLocked =
-    PERSONAS[personaId].otaLockedUntilDay > 0 &&
-    (parsed.day as number) <= PERSONAS[personaId].otaLockedUntilDay;
+    (PERSONAS[personaId].otaLockedUntilDay > 0 &&
+      (parsed.day as number) <= PERSONAS[personaId].otaLockedUntilDay) ||
+    activeEndlessTitles.includes('ota_terminator');
   const otaQuota = otaLocked
     ? 0
     : rawDecision &&
@@ -128,16 +170,24 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       : Math.floor(((parsed.day as number) - 1) / 30) + 1;
 
   const deferredCashQueue: DeferredCashItem[] = Array.isArray(parsed.deferredCashQueue)
-    ? parsed.deferredCashQueue.filter(
-        (item): item is DeferredCashItem =>
-          Boolean(
-            item &&
-              typeof item.amount === 'number' &&
-              Number.isFinite(item.amount) &&
-              typeof item.dueDay === 'number' &&
-              Number.isFinite(item.dueDay),
-          ),
-      )
+    ? parsed.deferredCashQueue
+        .filter(
+          (item): item is DeferredCashItem =>
+            Boolean(
+              item &&
+                typeof item.amount === 'number' &&
+                Number.isFinite(item.amount) &&
+                typeof item.dueDay === 'number' &&
+                Number.isFinite(item.dueDay),
+            ),
+        )
+        .map((item) => ({
+          ...item,
+          kind:
+            item.kind === 'annex_mortgage' || item.kind === 'bridge_loan' || item.kind === 'other'
+              ? item.kind
+              : undefined,
+        }))
     : [];
 
   const rawCommitment = parsed.otaQuotaCommitment;
@@ -162,6 +212,29 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
           Boolean(msg && typeof msg.zh === 'string' && typeof msg.en === 'string'),
       )
     : [];
+
+  const rawRolling = parsed.rolling15dStats;
+  const rolling15dStats: Rolling15dStats =
+    rawRolling &&
+    typeof rawRolling === 'object' &&
+    Number.isFinite(rawRolling.grossRevenue) &&
+    Number.isFinite(rawRolling.netProfit) &&
+    Number.isFinite(rawRolling.daysCounted)
+      ? {
+          grossRevenue: rawRolling.grossRevenue,
+          netProfit: rawRolling.netProfit,
+          daysCounted: Math.max(0, Math.round(rawRolling.daysCounted)),
+        }
+      : { grossRevenue: 0, netProfit: 0, daysCounted: 0 };
+
+  const rawFireReason = parsed.boardFireReason;
+  const boardFireReason: BoardFireReason | null =
+    rawFireReason === 'gop_trust_zero' ||
+    rawFireReason === 'consecutive_loss' ||
+    rawFireReason === 'brand_delisted' ||
+    rawFireReason === 'idle_cash_trust_zero'
+      ? rawFireReason
+      : null;
 
   return {
     ...(parsed as GameState),
@@ -250,6 +323,82 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     deferredCashQueue,
     otaQuotaCommitment,
     morningAlerts,
+    ownerValuation:
+      typeof parsed.ownerValuation === 'number' && Number.isFinite(parsed.ownerValuation)
+        ? Math.max(0, Math.round(parsed.ownerValuation))
+        : 0,
+    quarterlyNetProfit:
+      typeof parsed.quarterlyNetProfit === 'number' && Number.isFinite(parsed.quarterlyNetProfit)
+        ? Math.round(parsed.quarterlyNetProfit)
+        : 0,
+    boardTrust:
+      typeof parsed.boardTrust === 'number' && Number.isFinite(parsed.boardTrust)
+        ? Math.max(0, Math.round(parsed.boardTrust))
+        : ENDLESS_V2_BALANCE.initialBoardTrust,
+    maxBoardTrust:
+      typeof parsed.maxBoardTrust === 'number' && Number.isFinite(parsed.maxBoardTrust)
+        ? Math.max(
+            ENDLESS_V2_BALANCE.initialBoardTrust,
+            Math.round(parsed.maxBoardTrust),
+          )
+        : ENDLESS_V2_BALANCE.initialBoardTrust,
+    consecutiveLossDays:
+      typeof parsed.consecutiveLossDays === 'number' &&
+      Number.isFinite(parsed.consecutiveLossDays)
+        ? Math.max(0, Math.round(parsed.consecutiveLossDays))
+        : 0,
+    brandRedlineDays:
+      typeof parsed.brandRedlineDays === 'number' && Number.isFinite(parsed.brandRedlineDays)
+        ? Math.max(0, Math.round(parsed.brandRedlineDays))
+        : 0,
+    idleCashDays:
+      typeof parsed.idleCashDays === 'number' && Number.isFinite(parsed.idleCashDays)
+        ? Math.max(0, Math.round(parsed.idleCashDays))
+        : 0,
+    hasStarRepositioning,
+    hasAnnexAcquired,
+    annexDebtRemaining:
+      typeof parsed.annexDebtRemaining === 'number' &&
+      Number.isFinite(parsed.annexDebtRemaining)
+        ? Math.max(0, Math.round(parsed.annexDebtRemaining))
+        : 0,
+    annexInstallmentsPaid:
+      typeof parsed.annexInstallmentsPaid === 'number' &&
+      Number.isFinite(parsed.annexInstallmentsPaid)
+        ? Math.max(0, Math.round(parsed.annexInstallmentsPaid))
+        : 0,
+    annexPeakDebt:
+      typeof parsed.annexPeakDebt === 'number' && Number.isFinite(parsed.annexPeakDebt)
+        ? Math.max(0, Math.round(parsed.annexPeakDebt))
+        : 0,
+    rolling15dStats,
+    lastGopMargin:
+      typeof parsed.lastGopMargin === 'number' && Number.isFinite(parsed.lastGopMargin)
+        ? parsed.lastGopMargin
+        : null,
+    consecutiveHighGopChecks:
+      typeof parsed.consecutiveHighGopChecks === 'number' &&
+      Number.isFinite(parsed.consecutiveHighGopChecks)
+        ? Math.max(0, Math.round(parsed.consecutiveHighGopChecks))
+        : 0,
+    consecutiveHighMemberShareDays:
+      typeof parsed.consecutiveHighMemberShareDays === 'number' &&
+      Number.isFinite(parsed.consecutiveHighMemberShareDays)
+        ? Math.max(0, Math.round(parsed.consecutiveHighMemberShareDays))
+        : 0,
+    consecutiveTightropeDays:
+      typeof parsed.consecutiveTightropeDays === 'number' &&
+      Number.isFinite(parsed.consecutiveTightropeDays)
+        ? Math.max(0, Math.round(parsed.consecutiveTightropeDays))
+        : 0,
+    crisesSurvivedCount:
+      typeof parsed.crisesSurvivedCount === 'number' &&
+      Number.isFinite(parsed.crisesSurvivedCount)
+        ? Math.max(0, Math.round(parsed.crisesSurvivedCount))
+        : 0,
+    activeEndlessTitles,
+    pendingQuarterAudit,
+    boardFireReason,
     usedEventIds: Array.isArray(parsed.usedEventIds) ? parsed.usedEventIds : [],
     history: Array.isArray(parsed.history) ? parsed.history : [],
     repliedReviewIndices: Array.isArray(parsed.repliedReviewIndices)

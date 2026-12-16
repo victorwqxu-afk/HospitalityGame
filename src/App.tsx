@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ENDLESS_TITLES } from './data/endlessTitles';
 import { evaluateAchievements } from './engine/achievements';
 import { estimateDecisionPreview } from './engine/economy';
 import { getNextExpansionOffer } from './engine/expansions';
@@ -6,6 +7,7 @@ import { buildFinalReport } from './engine/grading';
 import type {
   AdPlacement,
   Difficulty,
+  EndlessTitleId,
   EventChoice,
   ExpansionActionId,
   GameState,
@@ -27,6 +29,7 @@ import { HotelStage, type StagePopup } from './ui/HotelStage';
 import { Masthead } from './ui/Masthead';
 import { MockAdModal } from './ui/MockAdModal';
 import { OperationsDock } from './ui/OperationsDock';
+import { QuarterAuditModal } from './ui/QuarterAuditModal';
 import { QuarterInflationModal } from './ui/QuarterInflationModal';
 import { QuarterTransitionModal } from './ui/QuarterTransitionModal';
 import { hasSeenQuickGuide, QuickGuideModal } from './ui/QuickGuideModal';
@@ -65,7 +68,10 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const startNewGame = useGameStore((s) => s.startNewGame);
   const loadSavedGame = useGameStore((s) => s.loadSavedGame);
   const enterEndlessMode = useGameStore((s) => s.enterEndlessMode);
+  const confirmQuarterAudit = useGameStore((s) => s.confirmQuarterAudit);
   const selectQuarterPolicyCard = useGameStore((s) => s.selectQuarterPolicyCard);
+  const buyStarRepositioning = useGameStore((s) => s.buyStarRepositioning);
+  const acquireAnnexBuilding = useGameStore((s) => s.acquireAnnexBuilding);
   const retireEndless = useGameStore((s) => s.retireEndless);
   const dismissQuarterBriefing = useGameStore((s) => s.dismissQuarterBriefing);
   const replyGuestReview = useGameStore((s) => s.replyGuestReview);
@@ -73,6 +79,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const resetToTitle = useGameStore((s) => s.resetToTitle);
 
   const lang = useMetaStore((s) => s.language);
+  const unlockEndlessTitles = useMetaStore((s) => s.unlockEndlessTitles);
   const recordRunOutcome = useMetaStore((s) => s.recordRunOutcome);
 
   const [mockAd, setMockAd] = useState<PendingMockAd | null>(null);
@@ -88,6 +95,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
 
   const [isSimulating, setIsSimulating] = useState(false);
   const [simProgress, setSimProgress] = useState(0);
+  const unlockedEndlessIdsRef = useRef<Set<EndlessTitleId>>(new Set());
   const [floatingPopups, setFloatingPopups] = useState<StagePopup[]>([]);
 
   const recordedEndSeedRef = useRef<string | null>(null);
@@ -166,6 +174,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   useEffect(() => {
     if (state.phase === 'title') {
       unlockedAchievementIdsRef.current = new Set();
+      unlockedEndlessIdsRef.current = new Set();
       setSavedRun(platform.loadRun());
       return;
     }
@@ -184,6 +193,22 @@ export function App({ layoutMode = 'auto' }: AppProps) {
           `🏆 ${newlyUnlocked.map((a) => pickText(a.titleI18n, lang)).join(' / ')}`,
         );
       }
+
+      const newlyUnlockedEndless = (state.activeEndlessTitles ?? []).filter(
+        (id) => !unlockedEndlessIdsRef.current.has(id),
+      );
+      if (newlyUnlockedEndless.length > 0) {
+        for (const id of newlyUnlockedEndless) {
+          unlockedEndlessIdsRef.current.add(id);
+        }
+        unlockEndlessTitles(newlyUnlockedEndless.map((id) => ENDLESS_TITLES[id].name.zh));
+        const firstCfg = ENDLESS_TITLES[newlyUnlockedEndless[0]];
+        playUpgradeBuilt();
+        spawnPopup(`${firstCfg.icon} ${pickText(firstCfg.name, lang)}`, 'amber', 50, 26);
+        showToast(
+          `${firstCfg.icon} ${newlyUnlockedEndless.map((id) => pickText(ENDLESS_TITLES[id].name, lang)).join(' / ')}`,
+        );
+      }
     }
 
     if (state.phase === 'gameover' || state.phase === 'victory') {
@@ -194,9 +219,12 @@ export function App({ layoutMode = 'auto' }: AppProps) {
       if (recordedEndSeedRef.current !== runKey) {
         recordedEndSeedRef.current = runKey;
         const report = buildFinalReport(state);
-        const unlockedTitles = evaluateAchievements(state)
-          .filter((a) => a.unlocked)
-          .map((a) => pickText(a.titleI18n, 'zh'));
+        const unlockedTitles = [
+          ...evaluateAchievements(state)
+            .filter((a) => a.unlocked)
+            .map((a) => pickText(a.titleI18n, 'zh')),
+          ...(state.activeEndlessTitles ?? []).map((id) => ENDLESS_TITLES[id].name.zh),
+        ];
         recordRunOutcome(report, state, unlockedTitles);
         void platform.submitLeaderboardScore(report.score, report.avgRevPAR);
         if (state.phase === 'victory' && !state.isEndless) {
@@ -207,7 +235,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     }
 
     platform.saveRun(state);
-  }, [state, platform, spawnPopup, showToast, lang, recordRunOutcome]);
+  }, [state, platform, spawnPopup, showToast, lang, recordRunOutcome, unlockEndlessTitles]);
 
   useEffect(() => {
     if (state.phase !== 'audit' || !state.lastAudit) return;
@@ -399,6 +427,18 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     spawnPopup('+¥6,000', 'amber', 50, 40);
   };
 
+  const handleBuyStarRepositioning = () => {
+    playUpgradeBuilt();
+    buyStarRepositioning();
+    spawnPopup('🌟 四星换牌', 'lime', 50, 30);
+  };
+
+  const handleAcquireAnnex = () => {
+    playUpgradeBuilt();
+    acquireAnnexBuilding();
+    spawnPopup('🏗️ +20 间副楼', 'amber', 50, 32);
+  };
+
   const handleOpenLeaderboard = async () => {
     const ok = await platform.openLeaderboard();
     if (!ok) {
@@ -531,6 +571,8 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                     onBuyUpgrade={handleBuyUpgrade}
                     onRunMarketing={handleRunMarketing}
                     onRunExpansion={handleRunExpansion}
+                    onBuyStarRepositioning={handleBuyStarRepositioning}
+                    onAcquireAnnex={handleAcquireAnnex}
                     onReplyReview={handleReplyReview}
                     onRunMaintenance={handleRunMaintenance}
                     onTakeBridgeLoan={handleTakeLoan}
@@ -565,6 +607,16 @@ export function App({ layoutMode = 'auto' }: AppProps) {
               resetToTitle();
             }}
             onOpenLeaderboard={handleOpenLeaderboard}
+          />
+        )}
+
+        {state.phase === 'quarter_audit' && state.pendingQuarterAudit && inActiveRun && (
+          <QuarterAuditModal
+            audit={state.pendingQuarterAudit}
+            onConfirm={() => {
+              playUpgradeBuilt();
+              confirmQuarterAudit();
+            }}
           />
         )}
 

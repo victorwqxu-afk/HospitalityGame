@@ -225,15 +225,26 @@
   width: min(260px, 78vw);
 }
 
-.layout-mobile .modal-card.quarter-transition-modal {
+.layout-mobile .modal-card.quarter-transition-modal,
+.layout-mobile .modal-card.quarter-audit-modal {
   padding: 13px 12px;
   max-height: calc(100vh - 20px);
   max-height: calc(100dvh - 20px);
 }
 
-.layout-mobile .policy-cards-grid {
+.layout-mobile .policy-cards-grid,
+.layout-mobile .heavy-assets-grid {
   grid-template-columns: 1fr;
   gap: 8px;
+}
+
+.layout-mobile .hud-kpi-pill {
+  max-width: 190px;
+}
+
+.layout-mobile .tab-bar.cols-4 .tab-btn {
+  font-size: 10.5px;
+  padding: 0 2px;
 }
 
 /* TapTap Host Mobile Portrait Top Capsule Safe Clearance */

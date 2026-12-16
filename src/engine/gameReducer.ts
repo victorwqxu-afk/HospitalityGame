@@ -1,5 +1,8 @@
+import { ENDLESS_TITLES, evaluateEndlessTitlesUnlock, getEndlessTitleModifiers } from '../data/endlessTitles';
+import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
 import { PERSONAS, type PersonaId } from '../data/personas';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
+import { evaluateDailyBoardKpi, evaluateIdleCashAssessment } from './boardKpi';
 import { generateQuarterSchedule } from './calendar';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
@@ -29,6 +32,7 @@ import {
   roundRating,
   simulateDaySettlement,
 } from './economy';
+import { computeQuarterAudit } from './endlessAudit';
 import {
   getEndlessMilestoneById,
   getPolicyCardById,
@@ -49,7 +53,9 @@ import type {
   ActiveBuff,
   ActiveModifier,
   DailyDecision,
+  DeferredCashItem,
   Difficulty,
+  EndlessTitleId,
   ExpansionActionId,
   GameEvent,
   GameState,
@@ -84,12 +90,15 @@ export type GameAction =
   | { type: 'ACCEPT_BANKRUPTCY' }
   | { type: 'BUY_UPGRADE'; upgradeId: UpgradeId }
   | { type: 'RUN_EXPANSION'; expansionId: ExpansionActionId }
+  | { type: 'BUY_STAR_REPOSITIONING' }
+  | { type: 'ACQUIRE_ANNEX_BUILDING' }
   | { type: 'RUN_MARKETING_ACTION'; actionId: MarketingActionId }
   | { type: 'REPLY_GUEST_REVIEW'; reviewIndex: number }
   | { type: 'RUN_FACILITY_MAINTENANCE' }
   | { type: 'TAKE_BRIDGE_LOAN' }
   | { type: 'ADVANCE_NEXT_DAY' }
   | { type: 'ENTER_ENDLESS_MODE' }
+  | { type: 'CONFIRM_QUARTER_AUDIT' }
   | { type: 'SELECT_QUARTER_POLICY_CARD'; cardId: string }
   | { type: 'RETIRE_ENDLESS' }
   | { type: 'DISMISS_QUARTER_BRIEFING' }
@@ -182,6 +191,27 @@ export function createInitialGameState(
     baseBillDayAmount: scenario.billDayAmount,
     baseOtaCommissionRate,
     cash: startingCash,
+    ownerValuation: 0,
+    quarterlyNetProfit: 0,
+    boardTrust: ENDLESS_V2_BALANCE.initialBoardTrust,
+    maxBoardTrust: ENDLESS_V2_BALANCE.initialBoardTrust,
+    consecutiveLossDays: 0,
+    brandRedlineDays: 0,
+    idleCashDays: 0,
+    hasStarRepositioning: false,
+    hasAnnexAcquired: false,
+    annexDebtRemaining: 0,
+    annexInstallmentsPaid: 0,
+    annexPeakDebt: 0,
+    rolling15dStats: { grossRevenue: 0, netProfit: 0, daysCounted: 0 },
+    lastGopMargin: null,
+    consecutiveHighGopChecks: 0,
+    consecutiveHighMemberShareDays: 0,
+    consecutiveTightropeDays: 0,
+    crisesSurvivedCount: 0,
+    activeEndlessTitles: [],
+    pendingQuarterAudit: null,
+    boardFireReason: null,
     rating: initialRating,
     otaScore: scenario.initialOtaScore,
     otaRelation: 60,
@@ -483,12 +513,14 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ? getEndlessMilestoneById(state.currentEvent.endlessMilestoneId)
         : null;
 
-      let resolved: ReturnType<typeof resolveEventChoice>;
+      let resolved: Omit<ReturnType<typeof resolveEventChoice>, 'isLargeEndlessCrisis'>;
       let newDeferredCash: GameState['deferredCashQueue'][number] | undefined;
+      let isLargeEndlessCrisis = false;
 
       if (endlessMilestoneRaw) {
         const mRes = resolveMilestoneChoice(state, endlessMilestoneRaw, action.choiceId);
         newDeferredCash = mRes.newDeferredCash;
+        isLargeEndlessCrisis = mRes.isLargeEndlessCrisis;
         if (mRes.newOtaQuotaCommitment) {
           nextOtaQuotaCommitment = mRes.newOtaQuotaCommitment;
         }
@@ -500,13 +532,15 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           rngState: mRes.rngState,
         };
       } else {
-        resolved = resolveEventChoice(
+        const evRes = resolveEventChoice(
           state,
           state.currentDecision,
           state.currentEvent,
           choice,
           action.usedAd,
         );
+        isLargeEndlessCrisis = evRes.isLargeEndlessCrisis;
+        resolved = evRes;
       }
 
       let nextSchedule = state.schedule;
@@ -602,12 +636,64 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         });
       }
 
+      const nextQuarterlyNetProfit =
+        (state.quarterlyNetProfit ?? 0) +
+        settled.audit.operatingProfit +
+        settled.audit.eventCashDelta;
+
+      const nextCrisesSurvivedCount =
+        state.isEndless && isLargeEndlessCrisis && settled.nextCash >= 0
+          ? (state.crisesSurvivedCount ?? 0) + 1
+          : (state.crisesSurvivedCount ?? 0);
+
+      const kpiUpdate = evaluateDailyBoardKpi(
+        state,
+        settled.audit,
+        settled.nextRating,
+        settled.nextFacilityCondition,
+      );
+
+      const titleEval = evaluateEndlessTitlesUnlock(
+        {
+          ...state,
+          crisesSurvivedCount: nextCrisesSurvivedCount,
+          consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
+        },
+        settled.audit,
+      );
+
+      let nextBoardTrust = kpiUpdate.boardTrust;
+      let nextMaxBoardTrust = state.maxBoardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust;
+      if (titleEval.newlyUnlocked.includes('iron_gop_master')) {
+        nextMaxBoardTrust += 1;
+        nextBoardTrust += 1;
+      }
+
+      const titleAlerts: LocalizedText[] = titleEval.newlyUnlocked.map((id: EndlessTitleId) => ({
+        zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+        en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+      }));
+
       return {
         ...state,
         phase: 'event_result',
         rngState: resolved.rngState,
         schedule: nextSchedule,
         cash: settled.nextCash,
+        quarterlyNetProfit: nextQuarterlyNetProfit,
+        crisesSurvivedCount: nextCrisesSurvivedCount,
+        rolling15dStats: kpiUpdate.rolling15dStats,
+        consecutiveLossDays: kpiUpdate.consecutiveLossDays,
+        brandRedlineDays: kpiUpdate.brandRedlineDays,
+        boardTrust: nextBoardTrust,
+        maxBoardTrust: nextMaxBoardTrust,
+        lastGopMargin: kpiUpdate.lastGopMargin,
+        consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
+        consecutiveHighMemberShareDays: titleEval.nextConsecutiveHighMemberShareDays,
+        consecutiveTightropeDays: titleEval.nextConsecutiveTightropeDays,
+        activeEndlessTitles: titleEval.nextActiveTitles,
+        boardFireReason: kpiUpdate.firedReason,
+        morningAlerts: [...kpiUpdate.alerts, ...titleAlerts],
         rating: settled.nextRating,
         otaScore: settled.nextOtaScore,
         otaRelation: settled.nextOtaRelation,
@@ -638,6 +724,13 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case 'PROCEED_TO_AUDIT': {
       if (state.phase !== 'event_result') return state;
+      if (state.boardFireReason) {
+        return {
+          ...state,
+          phase: 'gameover',
+          pendingBankruptcy: false,
+        };
+      }
       return {
         ...state,
         phase: 'audit',
@@ -832,22 +925,130 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (state.bridgeLoan || state.cash >= BRIDGE_LOAN_CASH_THRESHOLD) return state;
       if (!state.isEndless && state.day > MAX_DAYS - BRIDGE_LOAN_TERM_DAYS) return state;
 
+      const titleMods = getEndlessTitleModifiers(state);
+      const baseInterest = BRIDGE_LOAN_REPAY - BRIDGE_LOAN_PRINCIPAL;
+      const repayAmount =
+        BRIDGE_LOAN_PRINCIPAL +
+        Math.round(baseInterest * titleMods.bridgeLoanInterestMultiplier);
+
       return {
         ...state,
         cash: state.cash + BRIDGE_LOAN_PRINCIPAL,
         bridgeLoan: {
           principal: BRIDGE_LOAN_PRINCIPAL,
-          repayAmount: BRIDGE_LOAN_REPAY,
+          repayAmount,
           dueDay: state.day + BRIDGE_LOAN_TERM_DAYS,
         },
       };
     }
 
+    case 'BUY_STAR_REPOSITIONING': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy || !state.isEndless) return state;
+      if (state.hasStarRepositioning) return state;
+      const cost = ENDLESS_V2_BALANCE.starRepositioningCost;
+      if (state.cash < cost) return state;
+      const nextCash = Math.round(state.cash - cost);
+      const nextOwnerValuation =
+        (state.ownerValuation ?? 0) + ENDLESS_V2_BALANCE.starRepositioningValuationBonus;
+      const titleEval = evaluateEndlessTitlesUnlock({
+        ...state,
+        ownerValuation: nextOwnerValuation,
+      });
+      const extraAlerts: LocalizedText[] = titleEval.newlyUnlocked.map((id: EndlessTitleId) => ({
+        zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+        en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+      }));
+      return {
+        ...state,
+        cash: nextCash,
+        ownerValuation: nextOwnerValuation,
+        hasStarRepositioning: true,
+        facilityCondition: 100,
+        activeEndlessTitles: titleEval.nextActiveTitles,
+        morningAlerts: [...(state.morningAlerts ?? []), ...extraAlerts],
+        idleCashDays:
+          nextCash <= ENDLESS_V2_BALANCE.idleCashThreshold || state.hasAnnexAcquired
+            ? 0
+            : state.idleCashDays ?? 0,
+      };
+    }
+
+    case 'ACQUIRE_ANNEX_BUILDING': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy || !state.isEndless) return state;
+      if (state.hasAnnexAcquired) return state;
+      const downPayment = ENDLESS_V2_BALANCE.annexDownPayment;
+      if (state.cash < downPayment) return state;
+
+      const count = ENDLESS_V2_BALANCE.annexInstallmentCount;
+      const installmentAmt = ENDLESS_V2_BALANCE.annexInstallmentAmount;
+      const interval = ENDLESS_V2_BALANCE.annexInstallmentIntervalDays;
+      const totalDebt = count * installmentAmt;
+
+      const scheduleItems: DeferredCashItem[] = [];
+      for (let i = 1; i <= count; i++) {
+        scheduleItems.push({
+          amount: -installmentAmt,
+          dueDay: state.day + i * interval,
+          kind: 'annex_mortgage',
+          label: `副楼按揭第 ${i}/${count} 期`,
+          labelI18n: {
+            zh: `副楼按揭分期 (${i}/${count})`,
+            en: `Annex Mortgage (${i}/${count})`,
+          },
+        });
+      }
+
+      const nextCash = Math.round(state.cash - downPayment);
+      const nextOwnerValuation =
+        (state.ownerValuation ?? 0) + ENDLESS_V2_BALANCE.annexDownPaymentValuationBonus;
+      const titleEval = evaluateEndlessTitlesUnlock({
+        ...state,
+        ownerValuation: nextOwnerValuation,
+        hasAnnexAcquired: true,
+        annexPeakDebt: totalDebt,
+        annexDebtRemaining: totalDebt,
+        annexInstallmentsPaid: 0,
+      });
+      const extraAlerts: LocalizedText[] = titleEval.newlyUnlocked.map((id: EndlessTitleId) => ({
+        zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+        en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+      }));
+
+      return {
+        ...state,
+        cash: nextCash,
+        ownerValuation: nextOwnerValuation,
+        hasAnnexAcquired: true,
+        annexDebtRemaining: totalDebt,
+        annexInstallmentsPaid: 0,
+        annexPeakDebt: totalDebt,
+        activeEndlessTitles: titleEval.nextActiveTitles,
+        morningAlerts: [...(state.morningAlerts ?? []), ...extraAlerts],
+        deferredCashQueue: [...(state.deferredCashQueue ?? []), ...scheduleItems],
+        idleCashDays:
+          nextCash <= ENDLESS_V2_BALANCE.idleCashThreshold || state.hasStarRepositioning
+            ? 0
+            : state.idleCashDays ?? 0,
+      };
+    }
+
     case 'ENTER_ENDLESS_MODE': {
       if (state.phase !== 'victory' || state.isEndless || state.cash < 0) return state;
+      const auditReport = computeQuarterAudit(state, 1, 2, MAX_DAYS + 1);
+      return {
+        ...state,
+        phase: 'quarter_audit',
+        pendingQuarterAudit: auditReport,
+        morningAlerts: [],
+      };
+    }
+
+    case 'CONFIRM_QUARTER_AUDIT': {
+      if (state.phase !== 'quarter_audit' || !state.pendingQuarterAudit) return state;
+      const auditReport = state.pendingQuarterAudit;
       const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
-      const nextDay = MAX_DAYS + 1; // Day 31
-      const nextQuarter = 2;
+      const nextDay = auditReport.nextDay;
+      const nextQuarter = auditReport.nextQuarter;
 
       const nextBuffs = state.activeBuffs
         .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
@@ -856,20 +1057,92 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
         .filter((m) => m.remainingDays > 0);
 
-      let schedule = [...state.schedule];
-      if (schedule.length < nextDay + 29) {
-        const q2 = generateQuarterSchedule(state.seed, scenario, nextDay, nextQuarter);
-        schedule = [...schedule, ...q2.schedule];
+      let nextSchedule = [...state.schedule];
+      if (nextDay > nextSchedule.length) {
+        const startOfQuarter = (nextQuarter - 1) * 30 + 1;
+        const added = generateQuarterSchedule(state.seed, scenario, startOfQuarter, nextQuarter);
+        nextSchedule = [...nextSchedule, ...added.schedule];
+      }
+
+      const prevFreezeDays = state.memberCashflowFreezeDaysLeft ?? 0;
+      const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
+      const morningAlerts: LocalizedText[] = [];
+
+      let settledDeferredCash = 0;
+      let nextAnnexDebt = state.annexDebtRemaining ?? 0;
+      let nextAnnexPaid = state.annexInstallmentsPaid ?? 0;
+      let nextOwnerValuation = auditReport.ownerValuationAfter;
+      const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
+        if (item.dueDay <= nextDay) {
+          settledDeferredCash += item.amount;
+          if (item.kind === 'annex_mortgage') {
+            nextAnnexPaid += 1;
+            nextAnnexDebt = Math.max(0, nextAnnexDebt - Math.abs(item.amount));
+            nextOwnerValuation += ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
+          }
+          const absFmt = Math.abs(item.amount).toLocaleString();
+          morningAlerts.push({
+            zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+            en: `${item.amount >= 0 ? '💰 Scheduled Credit' : '🏦 Scheduled Debit'} (${item.labelI18n?.en ?? item.label ?? `D${nextDay}`}): ${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+          });
+          return false;
+        }
+        return true;
+      });
+
+      const nextCash = Math.round(auditReport.retainedCash + settledDeferredCash);
+
+      if (prevFreezeDays > 0 && nextFreezeDays === 0) {
+        morningAlerts.push({
+          zh: '💳 会员储值卡冻结期结束：今日起自有会员住店恢复正常现金入账！',
+          en: '💳 Prepaid Card freeze ended: direct member stays yield full cash again today!',
+        });
+      }
+
+      let nextOtaCommitment = state.otaQuotaCommitment ?? null;
+      if (nextOtaCommitment && nextDay > nextOtaCommitment.endDay) {
+        nextOtaCommitment = null;
+        morningAlerts.push({
+          zh: '🤝 OTA 季度房源保底对赌期顺利履约结束，今日起恢复全部控房自由！',
+          en: '🤝 OTA quota guarantee period completed cleanly—full room allocation freedom restored!',
+        });
+      }
+
+      const titleEval = evaluateEndlessTitlesUnlock({
+        ...state,
+        isEndless: true,
+        ownerValuation: nextOwnerValuation,
+        annexDebtRemaining: nextAnnexDebt,
+        annexInstallmentsPaid: nextAnnexPaid,
+      });
+      for (const id of titleEval.newlyUnlocked) {
+        morningAlerts.push({
+          zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+          en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+        });
       }
 
       return prepareQuarterTransition(
         state,
         nextDay,
         nextQuarter,
-        schedule,
+        nextSchedule,
         nextBuffs,
         nextModifiers,
-        { morningAlerts: [] },
+        {
+          cash: nextCash,
+          ownerValuation: nextOwnerValuation,
+          quarterlyNetProfit: 0,
+          pendingQuarterAudit: null,
+          annexDebtRemaining: nextAnnexDebt,
+          annexInstallmentsPaid: nextAnnexPaid,
+          activeEndlessTitles: titleEval.nextActiveTitles,
+          memberCashflowFreezeDaysLeft: nextFreezeDays,
+          deferredCashQueue: remainingDeferredCash,
+          otaQuotaCommitment: nextOtaCommitment,
+          morningAlerts,
+          pendingBankruptcy: false,
+        },
       );
     }
 
@@ -913,6 +1186,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return {
         ...state,
         phase: 'victory',
+        pendingQuarterAudit: null,
         pendingQuarterBriefing: null,
         pendingBankruptcy: false,
       };
@@ -929,6 +1203,48 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         };
       }
 
+      const idleEval = evaluateIdleCashAssessment(state);
+      if (idleEval.firedReason) {
+        return {
+          ...state,
+          cash: idleEval.nextCash,
+          ownerValuation: idleEval.nextOwnerValuation,
+          boardTrust: idleEval.nextBoardTrust,
+          idleCashDays: idleEval.nextIdleCashDays,
+          boardFireReason: idleEval.firedReason,
+          morningAlerts: idleEval.alerts,
+          phase: 'gameover',
+          pendingBankruptcy: false,
+        };
+      }
+
+      const nextDay = state.day + 1;
+      const nextQuarter = Math.floor((nextDay - 1) / 30) + 1;
+
+      const isEndlessQuarterBoundary = state.isEndless && (nextDay - 1) % 30 === 0;
+      if (isEndlessQuarterBoundary) {
+        const postIdleState: GameState = {
+          ...state,
+          cash: idleEval.nextCash,
+          ownerValuation: idleEval.nextOwnerValuation,
+          boardTrust: idleEval.nextBoardTrust,
+          idleCashDays: idleEval.nextIdleCashDays,
+        };
+        const auditReport = computeQuarterAudit(
+          postIdleState,
+          state.quarter,
+          nextQuarter,
+          nextDay,
+        );
+        return {
+          ...postIdleState,
+          phase: 'quarter_audit',
+          pendingQuarterAudit: auditReport,
+          morningAlerts: idleEval.alerts,
+          pendingBankruptcy: false,
+        };
+      }
+
       const nextBuffs = state.activeBuffs
         .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
         .filter((b) => b.remainingDays > 0);
@@ -936,10 +1252,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
         .filter((m) => m.remainingDays > 0);
 
-      const nextDay = state.day + 1;
-      const nextQuarter = Math.floor((nextDay - 1) / 30) + 1;
       const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
-
       let nextSchedule = state.schedule;
       if (nextDay > nextSchedule.length) {
         const startOfQuarter = (nextQuarter - 1) * 30 + 1;
@@ -952,11 +1265,19 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
 
       // Morning notifications & deferred cash settlements landing on nextDay
-      const morningAlerts: LocalizedText[] = [];
+      const morningAlerts: LocalizedText[] = [...idleEval.alerts];
       let settledDeferredCash = 0;
+      let nextAnnexDebt = state.annexDebtRemaining ?? 0;
+      let nextAnnexPaid = state.annexInstallmentsPaid ?? 0;
+      let nextOwnerValuation = idleEval.nextOwnerValuation;
       const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
         if (item.dueDay <= nextDay) {
           settledDeferredCash += item.amount;
+          if (item.kind === 'annex_mortgage') {
+            nextAnnexPaid += 1;
+            nextAnnexDebt = Math.max(0, nextAnnexDebt - Math.abs(item.amount));
+            nextOwnerValuation += ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
+          }
           const absFmt = Math.abs(item.amount).toLocaleString();
           morningAlerts.push({
             zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
@@ -966,7 +1287,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         }
         return true;
       });
-      const nextCash = Math.round(state.cash + settledDeferredCash);
+      const nextCash = Math.round(idleEval.nextCash + settledDeferredCash);
 
       if (prevFreezeDays > 0 && nextFreezeDays === 0) {
         morningAlerts.push({
@@ -984,24 +1305,17 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         });
       }
 
-      const isEndlessQuarterBoundary = state.isEndless && (nextDay - 1) % 30 === 0;
-      if (isEndlessQuarterBoundary) {
-        return prepareQuarterTransition(
-          state,
-          nextDay,
-          nextQuarter,
-          nextSchedule,
-          nextBuffs,
-          nextModifiers,
-          {
-            cash: nextCash,
-            memberCashflowFreezeDaysLeft: nextFreezeDays,
-            deferredCashQueue: remainingDeferredCash,
-            otaQuotaCommitment: nextOtaCommitment,
-            morningAlerts,
-            pendingBankruptcy: false,
-          },
-        );
+      const titleEval = evaluateEndlessTitlesUnlock({
+        ...state,
+        ownerValuation: nextOwnerValuation,
+        annexDebtRemaining: nextAnnexDebt,
+        annexInstallmentsPaid: nextAnnexPaid,
+      });
+      for (const id of titleEval.newlyUnlocked) {
+        morningAlerts.push({
+          zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+          en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+        });
       }
 
       let nextInflation = state.inflationMultiplier ?? 1;
@@ -1026,6 +1340,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         day: nextDay,
         quarter: nextQuarter,
         cash: nextCash,
+        ownerValuation: nextOwnerValuation,
+        boardTrust: idleEval.nextBoardTrust,
+        idleCashDays: idleEval.nextIdleCashDays,
+        annexDebtRemaining: nextAnnexDebt,
+        annexInstallmentsPaid: nextAnnexPaid,
+        activeEndlessTitles: titleEval.nextActiveTitles,
         inflationMultiplier: nextInflation,
         billInflationMultiplier: nextBillInflation,
         schedule: nextSchedule,

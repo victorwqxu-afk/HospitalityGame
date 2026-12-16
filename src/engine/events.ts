@@ -1,3 +1,9 @@
+import { getEndlessTitleModifiers } from '../data/endlessTitles';
+import {
+  ENDLESS_V2_CRISIS_EVENTS,
+  computeDynamicCrisisPenalty,
+  computeDynamicStaffBonusDemand,
+} from '../data/endlessV2';
 import { PERSONAS } from '../data/personas';
 import { SCENARIOS, type LocalizedText, type ScenarioEvent } from '../data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS, getDifficultyConfig } from './constants';
@@ -1885,20 +1891,33 @@ export function pickDailyEvent(state: GameState): {
   const generalEvents = DAILY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state)).map(
     enrichGeneralEvent,
   );
+  const endlessV2Events = state.isEndless
+    ? ENDLESS_V2_CRISIS_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state))
+    : [];
 
-  const allEligible = [...scenarioEvents, ...generalEvents];
+  const allEligible = [...scenarioEvents, ...generalEvents, ...endlessV2Events];
   const unusedEligible = allEligible.filter((ev) => !state.usedEventIds.includes(ev.id));
   const pool = unusedEligible.length > 0 ? unusedEligible : allEligible;
 
   const diff = getDifficultyConfig(state.difficulty);
+  const titleMods = getEndlessTitleModifiers(state);
   const weightOf = (ev: GameEvent) => {
-    const base =
+    let base =
       ev.category === 'crisis'
         ? diff.badEventWeight
         : ev.category === 'opportunity'
           ? diff.goodEventWeight
           : 1;
-    return ev.isScenarioExclusive ? base * 1.8 : base;
+    if (ev.isScenarioExclusive) base *= 1.8;
+    if (ev.id.startsWith('endless_')) base *= 2.2;
+    if (
+      state.isEndless &&
+      titleMods.complianceFrequencyMultiplier !== 1 &&
+      (ev.id.includes('compliance') || ev.id.includes('fire') || ev.id.includes('inspect'))
+    ) {
+      base *= titleMods.complianceFrequencyMultiplier;
+    }
+    return base;
   };
 
   const total = pool.reduce((sum, ev) => sum + weightOf(ev), 0);
@@ -1996,12 +2015,14 @@ export function resolveEventChoice(
   newDeferredBill?: DeferredBill;
   consumedOtaImmunity: boolean;
   setNextDayCondition?: MarketConditionId;
+  isLargeEndlessCrisis: boolean;
   rngState: number;
 } {
   let rngState = state.rngState;
   const hasSoundproofing = state.ownedUpgrades.includes('soundproofing');
   const isNoiseEvent = NOISE_EVENT_IDS.has(event.id);
   const persona = PERSONAS[state.personaId ?? 'auditor'];
+  const titleMods = getEndlessTitleModifiers(state);
 
   let effectiveSpec: Omit<EventEffectSpec, 'probabilityBranch'> = { ...choice.effects };
   let outcomeText = choice.outcomeText;
@@ -2042,6 +2063,51 @@ export function resolveEventChoice(
     isNoiseEvent,
     hasSoundproofing,
   );
+
+  // V2 Endless dynamic proportional crisis penalties
+  const isLargeEndlessCrisis = Boolean(state.isEndless && event.category === 'crisis');
+  if (isLargeEndlessCrisis && !usedAd) {
+    if (applied.dayEffects.eventCashDelta < 0) {
+      if (event.id === 'endless_staff_bonus_demand') {
+        const fullDemand = computeDynamicStaffBonusDemand(state);
+        applied.dayEffects.eventCashDelta =
+          choice.id === 'negotiate_half_bonus'
+            ? -Math.round(fullDemand * 0.55)
+            : -fullDemand;
+      } else if (
+        event.id === 'endless_compliance_rectify' ||
+        event.id === 'endless_pr_burst_crisis' ||
+        applied.dayEffects.eventCashDelta <= -1000
+      ) {
+        const kind: 'compliance' | 'pr' | 'hardware' =
+          event.id === 'endless_pr_burst_crisis' ||
+          event.id.includes('pr') ||
+          event.id.includes('review') ||
+          event.id.includes('viral') ||
+          event.id.includes('media')
+            ? 'pr'
+            : event.id === 'endless_compliance_rectify' ||
+                event.id.includes('audit') ||
+                event.id.includes('inspect') ||
+                event.id.includes('fire')
+              ? 'compliance'
+              : 'hardware';
+        const fullPenalty = computeDynamicCrisisPenalty(state, kind);
+        const isPartial =
+          choice.id.includes('partial') ||
+          choice.id.includes('seal') ||
+          applied.dayEffects.unavailableRoomsToday > 0 ||
+          applied.newModifiers.some((m) => (m.tempClosedRooms ?? 0) > 0);
+        applied.dayEffects.eventCashDelta = isPartial
+          ? -Math.round(fullPenalty * 0.55)
+          : -fullPenalty;
+      }
+    }
+    if (titleMods.staffMoraleSensitive && applied.dayEffects.ratingDelta < 0) {
+      applied.dayEffects.ratingDelta =
+        Math.round(applied.dayEffects.ratingDelta * 1.2 * 100) / 100;
+    }
+  }
 
   // Check OTA throttle immunity (Ex-OTA Senior BD Rate-Parity Shield)
   const hasOtaThrottle =
@@ -2230,6 +2296,7 @@ export function resolveEventChoice(
     newDeferredBill,
     consumedOtaImmunity,
     setNextDayCondition: applied.setNextDayCondition,
+    isLargeEndlessCrisis,
     rngState,
   };
 }

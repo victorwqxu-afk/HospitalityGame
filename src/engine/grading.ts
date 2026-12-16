@@ -7,17 +7,18 @@ export function buildFinalReport(state: GameState): FinalReportData {
   const daysSurvived = state.history.length;
   const isEndless = Boolean(state.isEndless);
   const quarter = state.quarter ?? 1;
+  const boardFireReason = state.boardFireReason ?? null;
   const isVictory =
-    state.phase === 'victory' ||
-    (isEndless && daysSurvived >= MAX_DAYS && state.cash >= 0) ||
-    (daysSurvived >= MAX_DAYS && state.cash >= 0);
+    !boardFireReason &&
+    (state.phase === 'victory' || (daysSurvived >= MAX_DAYS && state.cash >= 0));
 
   const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
   const totalOperatingProfit = state.history.reduce((sum, d) => sum + d.operatingProfit, 0);
   const startCash = state.startingCash ?? scenario.initialCash;
   const totalNetProfit = state.cash - startCash;
+  const ownerValuation = state.ownerValuation ?? 0;
   const assetValuation = getHotelAssetValuation(state);
-  const totalWealth = state.cash + assetValuation;
+  const totalWealth = state.cash + ownerValuation + assetValuation;
   const totalRooms = getTotalRooms(state);
   const renovationLevel = state.renovationLevel ?? 0;
   const restaurantLevel = state.restaurantLevel ?? 0;
@@ -59,7 +60,30 @@ export function buildFinalReport(state: GameState): FinalReportData {
   let subtitle: string;
   let subtitleEn: string;
 
-  if (!isVictory && state.cash < 0) {
+  if (boardFireReason) {
+    grade = 'BANKRUPT';
+    if (boardFireReason === 'consecutive_loss') {
+      title = '【被董事会解雇】连续亏损失控';
+      titleEn = '[Dismissed by Board] Unchecked Loss Streak';
+      subtitle = `连续 5 天净利润为负，第 ${state.day} 天遭董事会解职；累计老板身价 ¥${ownerValuation.toLocaleString()} 已封存上榜。`;
+      subtitleEn = `5 straight losing nights triggered dismissal on Day ${state.day}. Preserved ¥${ownerValuation.toLocaleString()} Owner Valuation.`;
+    } else if (boardFireReason === 'brand_delisted') {
+      title = '【被董事会解雇】品牌摘牌危机';
+      titleEn = '[Dismissed by Board] Brand Delisted';
+      subtitle = `口碑跌破 4.0 或设施低于 50% 连续 3 天触发集团摘牌；累计老板身价 ¥${ownerValuation.toLocaleString()} 已留档。`;
+      subtitleEn = `Rating <4.0 or facility <50% for 3 straight days caused delisting. Preserved ¥${ownerValuation.toLocaleString()} Owner Valuation.`;
+    } else if (boardFireReason === 'idle_cash_trust_zero') {
+      title = '【被董事会解雇】资金低效被免职';
+      titleEn = '[Dismissed by Board] Idle Capital Failure';
+      subtitle = `账面资金长期闲置触发集团强行调拨且董事会信任归零；累计老板身价 ¥${ownerValuation.toLocaleString()} 已留档。`;
+      subtitleEn = `Repeated idle cash sweeps exhausted Board Trust. Preserved ¥${ownerValuation.toLocaleString()} Owner Valuation.`;
+    } else {
+      title = '【被董事会解雇】GOP 净利率失守';
+      titleEn = '[Dismissed by Board] GOP Redline Breach';
+      subtitle = `半月 GOP 净利率跌破考核红线且信任归零，第 ${state.day} 天遭解职；已积累老板身价 ¥${ownerValuation.toLocaleString()}。`;
+      subtitleEn = `Missed 15-day GOP redline until Board Trust hit 0 on Day ${state.day}. Owner Valuation ¥${ownerValuation.toLocaleString()} preserved.`;
+    }
+  } else if (!isVictory && state.cash < 0) {
     grade = 'BANKRUPT';
     title = daysSurvived < 15 ? '现金断流创业者' : '黎明前惜败离场';
     titleEn = daysSurvived < 15 ? 'Cash-Crunched Rookie' : 'Fell Before Dawn';
@@ -70,10 +94,10 @@ export function buildFinalReport(state: GameState): FinalReportData {
     title = isEndless ? '跨周期酒店帝国教父' : branchCount > 0 ? '连锁酒店商业大亨' : '城市精品酒店传奇';
     titleEn = isEndless ? 'Endless Inflation Titan' : branchCount > 0 ? 'Hotel Chain Tycoon' : 'Boutique Legend';
     subtitle = isEndless
-      ? `挺进第 ${quarter} 季度无尽通胀狂潮并保持高额资产，真正的收益管理宗师！`
+      ? `挺进第 ${quarter} 季度并累计归集老板身价 ¥${ownerValuation.toLocaleString()}，真正的收益管理宗师！`
       : '精准动态定价搭配直订私域护城河，把公馆做成了超级印钞机！';
     subtitleEn = isEndless
-      ? `Conquered Quarter ${quarter} rent inflation with massive wealth!`
+      ? `Conquered Q${quarter} inflation with ¥${ownerValuation.toLocaleString()} Owner Valuation!`
       : 'Mastered dynamic pricing and direct-channel loyalty for peak profitability!';
   } else if (totalWealth >= aWealth && avgRevPAR >= aRevpar) {
     grade = 'A';
@@ -105,8 +129,8 @@ export function buildFinalReport(state: GameState): FinalReportData {
   const insightsI18n: Array<{ zh: string; en: string }> = [];
 
   if (isEndless) {
-    const lineZh = `无尽通胀征程：累计存活 ${daysSurvived} 天（第 ${quarter} 季度，日租通胀达 ${(state.inflationMultiplier ?? 1).toFixed(2)}x）。`;
-    const lineEn = `Endless Run: Survived ${daysSurvived} days through Q${quarter} (${(state.inflationMultiplier ?? 1).toFixed(2)}x rent inflation).`;
+    const lineZh = `无尽征程：存活 ${daysSurvived} 天（第 ${quarter} 季度 · 老板身价 ¥${ownerValuation.toLocaleString()}）。`;
+    const lineEn = `Endless Run: Survived ${daysSurvived}d (Q${quarter} · Owner Valuation ¥${ownerValuation.toLocaleString()}).`;
     insights.push(lineZh);
     insightsI18n.push({ zh: lineZh, en: lineEn });
   }
@@ -126,8 +150,8 @@ export function buildFinalReport(state: GameState): FinalReportData {
       partsZh.push(`连开 ${branchCount} 家分店`);
       partsEn.push(`launched ${branchCount} branch(es)`);
     }
-    const lineZh = `规模扩张成效显著：本局${partsZh.join('、')}，固定资产估值 ¥${assetValuation.toLocaleString()}。`;
-    const lineEn = `Scale Growth: ${partsEn.join(', ')}, building ¥${assetValuation.toLocaleString()} in asset value.`;
+    const lineZh = `规模扩张成效显著：本局${partsZh.join('、')}，固定资产净估值 ¥${assetValuation.toLocaleString()}。`;
+    const lineEn = `Scale Growth: ${partsEn.join(', ')}, building ¥${assetValuation.toLocaleString()} net asset value.`;
     insights.push(lineZh);
     insightsI18n.push({ zh: lineZh, en: lineEn });
   }
@@ -172,8 +196,11 @@ export function buildFinalReport(state: GameState): FinalReportData {
     quarter,
     daysSurvived,
     endingCash: state.cash,
+    ownerValuation,
     assetValuation,
     totalWealth,
+    boardFireReason,
+    activeEndlessTitles: [...(state.activeEndlessTitles ?? [])],
     totalRooms,
     renovationLevel,
     restaurantLevel,

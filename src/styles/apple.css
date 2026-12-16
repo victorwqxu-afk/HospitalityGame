@@ -53,6 +53,19 @@ html, body, .app-stage { background: var(--bg); color: var(--text-body); font-fa
 .pill.lime { background: var(--accent-soft); color: var(--accent-link); }
 .pill.amber { background: var(--heat-bg); color: var(--heat); border: 0; }
 .pill.coral { background: var(--danger-bg); color: var(--danger); border: 0; }
+.pill.gold-owner {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(217, 119, 6, 0.14));
+  color: #92400e;
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  border-radius: 999px;
+  font-weight: 700;
+}
+.audit-gold-callout {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: var(--r-card);
+  padding: 10px 12px;
+}
 
 /* Buttons */
 .btn-lime, .btn-amber, .btn-coral, .btn-ghost, .btn-amber-compact {
