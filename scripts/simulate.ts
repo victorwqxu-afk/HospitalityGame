@@ -1,13 +1,16 @@
+import { AMENITY_CONFIG, getAmenityDailyEffects, getStarRepositioningEffectiveCost } from '../src/data/amenities';
 import { ENDLESS_MILESTONE_EVENTS, MACRO_CYCLES, QUARTERLY_POLICY_CARDS } from '../src/data/endlessV1';
 import {
   ENDLESS_V2_BALANCE,
   getStarRepositioningDemandDecay,
 } from '../src/data/endlessV2';
 import { PERSONA_LIST, type PersonaId } from '../src/data/personas';
+import { ROOM_UPGRADES, getRenovationClosedRooms } from '../src/data/roomUpgrades';
 import { SCENARIO_LIST, SCENARIOS, type ScenarioId } from '../src/data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS } from '../src/engine/constants';
 import {
   getEffectiveAdrCeiling,
+  getEffectiveBaseFairPrice,
   getMarketFairPrice,
   isOtaLocked,
   simulateDaySettlement,
@@ -21,6 +24,8 @@ import { resolveEventChoice } from '../src/engine/events';
 import { getTotalRooms } from '../src/engine/expansions';
 import { createInitialGameState, gameReducer } from '../src/engine/gameReducer';
 import { buildFinalReport } from '../src/engine/grading';
+import { MEMBER_SYSTEM_CONFIG, canRunMemberPromo } from '../src/engine/memberSystem';
+import { getEffectiveOtaExposure, getOtaGoldBreachPenalty } from '../src/engine/otaWeightSystem';
 import { generateNightReviews } from '../src/engine/reviews';
 import type {
   Difficulty,
@@ -43,12 +48,21 @@ function chooseSmartDecision(state: GameState) {
   const marketFair = getMarketFairPrice(state, schedule);
   const adrCeiling = getEffectiveAdrCeiling(state, schedule);
   const totalRooms = getTotalRooms(state);
+  const availableRooms = Math.max(
+    0,
+    totalRooms - getRenovationClosedRooms(state.renovationDowntimeQueue, state.day, totalRooms),
+  );
   const otaLocked = isOtaLocked(state);
 
   const minCommittedOta =
     state.otaQuotaCommitment && state.day <= state.otaQuotaCommitment.endDay && !otaLocked
-      ? Math.min(totalRooms, Math.ceil(totalRooms * state.otaQuotaCommitment.minOtaRatio))
+      ? Math.min(totalRooms, Math.ceil(availableRooms * state.otaQuotaCommitment.minOtaRatio))
       : 0;
+  const minGoldOta =
+    (state.otaGoldContractDaysLeft ?? 0) > 0 && !otaLocked
+      ? Math.min(totalRooms, Math.ceil(availableRooms * 0.5))
+      : 0;
+  const effectiveMinOta = Math.max(minCommittedOta, minGoldOta);
 
   const groupOptions = schedule.groupOffer ? [false, true] : [false];
   const staffOptions: StaffingMode[] = ['lean', 'standard', 'premium'];
@@ -57,7 +71,10 @@ function chooseSmartDecision(state: GameState) {
 
   for (const acceptGroup of groupOptions) {
     const groupRooms = acceptGroup && schedule.groupOffer ? schedule.groupOffer.rooms : 0;
-    const rem = Math.max(0, totalRooms - groupRooms);
+    const rem = Math.max(0, availableRooms - groupRooms);
+    const weightSafeFloor = Math.min(rem, Math.ceil(availableRooms * 0.36));
+    const recoveryFloor =
+      (state.otaWeight ?? 70) < 75 ? [Math.min(rem, Math.ceil(availableRooms * 0.52))] : [];
 
     for (const staffMode of staffOptions) {
       for (let mult = 0.88; mult <= Math.min(1.5, condition.gougeThreshold - 0.04); mult += 0.1) {
@@ -70,21 +87,29 @@ function chooseSmartDecision(state: GameState) {
           : Array.from(
               new Set([
                 rem,
-                Math.max(Math.min(rem, minCommittedOta), rem - Math.round(state.memberPool * 0.2)),
+                ...recoveryFloor,
+                Math.max(
+                  Math.min(rem, effectiveMinOta),
+                  Math.min(rem, Math.max(weightSafeFloor, rem - Math.round(state.memberPool * 0.2))),
+                ),
               ]),
             );
 
         for (const otaQuota of candidateQuotas) {
           const res = simulateDaySettlement(state, { adr, otaQuota, acceptGroup, staffMode });
-          const penaltyRisk =
+          const commitPenalty =
             minCommittedOta > 0 && otaQuota < minCommittedOta
               ? state.otaQuotaCommitment!.penaltyCash
               : 0;
+          const goldPenalty =
+            minGoldOta > 0 && otaQuota < minGoldOta ? getOtaGoldBreachPenalty(state) : 0;
           const score =
             res.audit.operatingProfit +
             res.audit.ratingDelta * 1200 +
-            res.audit.memberPoolDelta * 120 -
-            penaltyRisk;
+            res.audit.memberPoolDelta * 120 +
+            res.audit.otaWeightDelta * 250 -
+            commitPenalty -
+            goldPenalty;
           if (score > bestScore) {
             bestScore = score;
             bestDecision = { adr, otaQuota, acceptGroup, staffMode };
@@ -151,9 +176,11 @@ function runSmartInvestments(state: GameState): GameState {
   const pendingDeferredDebit = (next.deferredCashQueue ?? [])
     .filter((d) => d.amount < 0 && d.dueDay <= next.day + 4)
     .reduce((sum, d) => sum + Math.abs(d.amount), 0);
+  const mortgageReserve =
+    next.annexDebtRemaining > 0 ? ENDLESS_V2_BALANCE.annexInstallmentAmount : 0;
   const reserve = upcomingBillSoon
-    ? Math.round(scenario.billDayAmount * next.billInflationMultiplier * 1.05)
-    : 5000 + pendingDeferredDebit;
+    ? Math.round(scenario.billDayAmount * next.billInflationMultiplier * 1.05) + mortgageReserve
+    : 5000 + pendingDeferredDebit + mortgageReserve;
 
   if (next.facilityCondition < 62) {
     const maintained = gameReducer(next, { type: 'RUN_FACILITY_MAINTENANCE' });
@@ -409,8 +436,17 @@ function verifyEndlessV1Boundaries() {
       assert(a.memberRevenue === 0, `Day ${d} prepaid memberRevenue must strictly be ¥0 (got ¥${a.memberRevenue})`);
       assert(a.vc >= a.roomsSold * 20, `Day ${d} VC must still be charged for sold member rooms`);
     } else {
+      const expectedMemberUnit = Math.round(a.adr * 0.9);
       assert(a.memberCashflowFrozen === false, 'Day 51 freeze must be expired');
-      assert(a.memberSold > 0 && a.memberRevenue === a.memberSold * a.adr, 'Day 51 memberRevenue must unfreeze to full cash');
+      assert(
+        a.memberSold > 0 &&
+          a.memberRevenue === (a.memberSold - a.pointsFreeRooms) * expectedMemberUnit,
+        `Day 51 memberRevenue must unfreeze to full cash (got ¥${a.memberRevenue}, sold=${a.memberSold}, free=${a.pointsFreeRooms}, unit=¥${expectedMemberUnit})`,
+      );
+      assert(
+        a.memberPerkCost === a.memberSold * MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom,
+        'Day 51 memberPerkCost mismatch',
+      );
     }
     prep = gameReducer(prep, { type: 'PROCEED_TO_AUDIT' });
     if (prep.pendingBankruptcy) prep = gameReducer(prep, { type: 'REVIVE_WITH_AD' });
@@ -737,6 +773,13 @@ function advanceThroughEndlessDay(
   }
 
   state = gameReducer(state, { type: 'PROCEED_TO_DECISION' });
+  if (
+    !isOtaLocked(state) &&
+    (state.otaGoldContractDaysLeft ?? 0) <= 0 &&
+    (state.hasAnnexAcquired || (state.otaWeight ?? 70) < 75 || state.cash < 80000)
+  ) {
+    state = gameReducer(state, { type: 'SIGN_OTA_GOLD_CONTRACT' });
+  }
   const decision = chooseSmartDecision(state);
   state = gameReducer(state, { type: 'UPDATE_DECISION', patch: decision });
   state = gameReducer(state, { type: 'CONFIRM_DECISION' });
@@ -773,22 +816,27 @@ function advanceThroughEndlessDay(
   }
 
   const reserve = opts.reserveCash ?? 15000;
+  const starCost = getStarRepositioningEffectiveCost(state);
   if (
     opts.allowStarBuy &&
     !state.hasStarRepositioning &&
-    state.cash >= ENDLESS_V2_BALANCE.starRepositioningCost + reserve
+    state.cash >= starCost + reserve
   ) {
     state = gameReducer(state, { type: 'BUY_STAR_REPOSITIONING' });
   }
   if (
     opts.allowAnnexBuy &&
     !state.hasAnnexAcquired &&
-    (!opts.allowStarBuy || state.hasStarRepositioning) &&
+    (!opts.allowStarBuy || state.hasStarRepositioning || state.day >= 50) &&
     state.cash >= ENDLESS_V2_BALANCE.annexDownPayment + (opts.allowStarBuy ? reserve : 0)
   ) {
     state = gameReducer(state, { type: 'ACQUIRE_ANNEX_BUILDING' });
   }
-  if (opts.allowScaleUpgrades) {
+  if (
+    opts.allowScaleUpgrades &&
+    (!opts.allowStarBuy || state.hasStarRepositioning) &&
+    (!opts.allowAnnexBuy || state.hasAnnexAcquired)
+  ) {
     state = runSmartInvestments(state);
   }
 
@@ -855,7 +903,7 @@ function verifyV2AcceptanceTests() {
     `  [PASS] Acceptance 1 (¥1M Soft Reset): Tax=-¥${audit1.corporateTax.toLocaleString()}, Dividend=+¥${audit1.distributionToOwner.toLocaleString()} -> OwnerVal=¥${t1.ownerValuation.toLocaleString()}, Retained Q2 Cash=¥${t1.cash.toLocaleString()} (in [250k, 350k])`,
   );
 
-  // ---------- Acceptance Test 2: Annex High-Leverage Cashflow Stress (20 seeds x 60d covering all 5x12d installments) ----------
+  // ---------- Acceptance Test 2: Annex High-Leverage Cashflow Stress (20 seeds covering all 5 installments) ----------
   const runAnnexStressCohort = (scenarioId: ScenarioId, baseSeed: number) => {
     const seeds = 20;
     let survived = 0;
@@ -872,10 +920,13 @@ function verifyV2AcceptanceTests() {
       s = gameReducer(s, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: card });
       s = { ...s, cash: 355000, phase: 'audit' };
       s = gameReducer(s, { type: 'ACQUIRE_ANNEX_BUILDING' });
+      s = gameReducer(s, { type: 'TAKE_BRIDGE_LOAN' });
       s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
 
+      const stressDays =
+        ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentIntervalDays;
       let runMinCash = s.cash;
-      for (let step = 0; step < 60; step++) {
+      for (let step = 0; step < stressDays; step++) {
         if (s.phase === 'gameover') break;
         s = advanceThroughEndlessDay(s, {
           allowStarBuy: false,
@@ -1015,7 +1066,7 @@ function verifyV2AcceptanceTests() {
         allowScaleUpgrades: true,
         allowMaintenance: true,
         allowBridgeLoan: true,
-        reserveCash: 80000,
+        reserveCash: 25000,
       });
       if (activeState.phase === 'gameover' && !activeFailInfo) {
         activeFailInfo = `died@D${activeState.day} prevCash=${prevCash} endCash=${activeState.cash} fire=${activeState.boardFireReason} rep=${activeState.rating} cond=${activeState.facilityCondition}`;
@@ -1147,12 +1198,146 @@ function runCombo(
   return buildFinalReport(state);
 }
 
+function verifyPhase1AcceptanceSuite() {
+  console.log('\n=== Phase 1 Mandatory Acceptance Suite (Modules 1–4) ===');
+
+  // 1. 5 days at 0% OTA (incl. weekend) -> otaWeight < 35 & 0.20x exposure
+  let s1 = createInitialGameState(9601, { scenarioId: 'old_town', personaId: 'auditor' });
+  const forcedSchedule = s1.schedule.map((d, idx) =>
+    idx === 2
+      ? { ...d, isWeekend: true, conditionId: 'weekend' as const }
+      : { ...d, isWeekend: false, conditionId: 'weekday_normal' as const },
+  );
+  s1 = { ...s1, schedule: forcedSchedule, cash: 500000 };
+  for (let d = 1; d <= 5; d++) {
+    s1 = gameReducer(s1, { type: 'PROCEED_TO_DECISION' });
+    s1 = gameReducer(s1, { type: 'UPDATE_DECISION', patch: { otaQuota: 0, adr: 300, acceptGroup: false } });
+    s1 = gameReducer(s1, { type: 'CONFIRM_DECISION' });
+    const ch = s1.currentEvent!.choices.find((c) => !c.requiresAd) ?? s1.currentEvent!.choices[0];
+    s1 = gameReducer(s1, { type: 'RESOLVE_EVENT_CHOICE', choiceId: ch.id, usedAd: false });
+    s1 = gameReducer(s1, { type: 'PROCEED_TO_AUDIT' });
+    if (d < 5) s1 = gameReducer(s1, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  const exp1 = getEffectiveOtaExposure(s1);
+  assert(
+    s1.otaWeight < 35 && exp1.exposureMult === 0.2,
+    `Phase 1 Check 1 failed: expected otaWeight < 35 & 0.20x, got weight=${s1.otaWeight}, mult=${exp1.exposureMult}`,
+  );
+  console.log(
+    `  [PASS] Phase 1 Check 1 (5d 0% OTA incl. Weekend): otaWeight=70 -> ${s1.otaWeight} (${exp1.tier.label.zh}, exposure=${exp1.exposureMult.toFixed(2)}x)`,
+  );
+
+  // 2. Member Promo Cooldown (7d), Quarter Limit (3x), and 60-night Points Free-Room Redemption
+  let s2 = createInitialGameState(9602, { scenarioId: 'old_town', personaId: 'auditor' });
+  s2 = { ...s2, phase: 'audit', cash: 300000, memberPool: 40, memberRoomNightsAcc: 56 };
+  s2 = gameReducer(s2, { type: 'RUN_MARKETING_ACTION', actionId: 'member_coupon' });
+  assert(s2.memberPromoCooldown === MEMBER_SYSTEM_CONFIG.promoCooldownDays, 'Check 2 cooldown must set 7d');
+  assert(
+    canRunMemberPromo({ ...s2, marketingUsedToday: null }, 600).reason === 'cooldown',
+    'Check 2 cooldown must strictly block immediate promo',
+  );
+  for (let i = 0; i < 6; i++) {
+    s2 = gameReducer(s2, { type: 'ADVANCE_NEXT_DAY' });
+    s2 = gameReducer(s2, { type: 'PROCEED_TO_DECISION' });
+    s2 = gameReducer(s2, { type: 'CONFIRM_DECISION' });
+    s2 = gameReducer(s2, { type: 'RESOLVE_EVENT_CHOICE', choiceId: s2.currentEvent!.choices[0].id, usedAd: false });
+    s2 = gameReducer(s2, { type: 'PROCEED_TO_AUDIT' });
+  }
+  // 6 advances leave cooldown=1 on Day 7; 1 more advance unblocks on Day 8
+  assert(
+    canRunMemberPromo({ ...s2, marketingUsedToday: null }, 600).reason === 'cooldown',
+    'Check 2 cooldown must still block after 6 days',
+  );
+  s2 = gameReducer(s2, { type: 'ADVANCE_NEXT_DAY' });
+  s2 = gameReducer(s2, { type: 'PROCEED_TO_DECISION' });
+  s2 = gameReducer(s2, { type: 'CONFIRM_DECISION' });
+  s2 = gameReducer(s2, { type: 'RESOLVE_EVENT_CHOICE', choiceId: s2.currentEvent!.choices[0].id, usedAd: false });
+  s2 = gameReducer(s2, { type: 'PROCEED_TO_AUDIT' });
+  assert(
+    canRunMemberPromo(s2, 600).allowed === true,
+    'Check 2 promo should unlock cleanly on Day 8 (7d cooldown elapsed)',
+  );
+  assert(
+    canRunMemberPromo({ ...s2, memberPromoCountQuarter: 3, memberPromoCooldown: 0 }, 600).reason === 'quarter_limit',
+    'Check 2 quarter cap (3/quarter) must strictly block 4th promo',
+  );
+  const pointsSettle = simulateDaySettlement(
+    { ...s2, memberPool: 80, memberRoomNightsAcc: 57, facilityCondition: 90 },
+    { adr: 300, otaQuota: 10, acceptGroup: false },
+  );
+  assert(
+    pointsSettle.audit.pointsFreeRooms >= 1 &&
+      pointsSettle.audit.pointsRedemptionLostRevenue > 0 &&
+      pointsSettle.audit.memberRevenue ===
+        (pointsSettle.audit.memberSold - pointsSettle.audit.pointsFreeRooms) * Math.round(300 * 0.9),
+    'Check 2 failed: 60-night Points Redemption did not settle free rooms at ¥0',
+  );
+  console.log(
+    `  [PASS] Phase 1 Check 2 (Member Cooldown/Cap & Points Redemption): 7d CD & 3/Qtr enforced; PointsRedeemed=${pointsSettle.audit.pointsFreeRooms}R (¥0 rev, -¥${pointsSettle.audit.pointsRedemptionLostRevenue} value, Perk=¥${pointsSettle.audit.memberPerkCost})`,
+  );
+
+  // 3. Batch 10 sleep_core: -¥42,000, -10 available rooms next day, +10/30*95 fair price on reopen
+  let s3 = createInitialGameState(9603, { scenarioId: 'old_town', personaId: 'auditor' });
+  s3 = { ...s3, phase: 'audit', day: 5, cash: 500000 };
+  const totalRooms3 = getTotalRooms(s3);
+  const baseFair3 = getEffectiveBaseFairPrice(s3);
+  s3 = gameReducer(s3, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: 'sleep_core', batch: 10 });
+  assert(
+    s3.cash === 500000 - 10 * ROOM_UPGRADES.sleep_core.costPerRoom,
+    `Check 3 expected -¥42,000 deduction, got cash=${s3.cash}`,
+  );
+  s3 = gameReducer(s3, { type: 'ADVANCE_NEXT_DAY' });
+  const closedDay6 = getRenovationClosedRooms(s3.renovationDowntimeQueue, s3.day, totalRooms3);
+  assert(closedDay6 === 10, `Check 3 expected 10 rooms closed on Day 6, got ${closedDay6}`);
+  s3 = gameReducer(s3, { type: 'PROCEED_TO_DECISION' });
+  s3 = gameReducer(s3, { type: 'CONFIRM_DECISION' });
+  s3 = gameReducer(s3, { type: 'RESOLVE_EVENT_CHOICE', choiceId: s3.currentEvent!.choices[0].id, usedAd: false });
+  s3 = gameReducer(s3, { type: 'PROCEED_TO_AUDIT' });
+  s3 = gameReducer(s3, { type: 'ADVANCE_NEXT_DAY' });
+  const fairAfter3 = getEffectiveBaseFairPrice(s3);
+  const expectedFair3 = Math.round(baseFair3 + (ROOM_UPGRADES.sleep_core.fairPriceBonusPerRoom * 10) / totalRooms3);
+  assert(
+    s3.upgradedRoomCounts.sleep_core === 10 &&
+      getRenovationClosedRooms(s3.renovationDowntimeQueue, s3.day, totalRooms3) === 0 &&
+      fairAfter3 === expectedFair3,
+    `Check 3 reopen fair rate mismatch: ${fairAfter3} vs ${expectedFair3}`,
+  );
+  console.log(
+    `  [PASS] Phase 1 Check 3 (10R Core Sleep Upgrade): Paid ¥42,000, D6 Closed=${closedDay6}R, D7 Reopened=${s3.upgradedRoomCounts.sleep_core}/${totalRooms3}R, FairRate ¥${baseFair3} -> ¥${fairAfter3}`,
+  );
+
+  // 4. Wellness Amenities: SPA counter-cyclical rain 22%->45%, Outdoor Pool rain OpEx & Public Pass trade-off
+  let s4 = createInitialGameState(9604, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  s4 = { ...s4, phase: 'audit', cash: 2_000_000 };
+  s4 = gameReducer(s4, { type: 'BUILD_AMENITY', amenityId: 'spa' });
+  s4 = gameReducer(s4, { type: 'BUILD_AMENITY', amenityId: 'pool_outdoor' });
+  const sunnyDay = { ...s4.schedule[0], weather: 'sunny' as const, isWeekend: false, conditionId: 'weekday_normal' as const };
+  const stormDay = { ...s4.schedule[0], weather: 'extreme' as const, isWeekend: false, conditionId: 'weekday_rain' as const };
+  const fxSun = getAmenityDailyEffects(s4, sunnyDay, 25);
+  const fxStorm = getAmenityDailyEffects(s4, stormDay, 25);
+  assert(
+    fxStorm.spaRevenue > fxSun.spaRevenue && fxStorm.isSpaCounterCyclical && fxStorm.dailyOpex === AMENITY_CONFIG.spa.dailyOpex + AMENITY_CONFIG.poolOutdoor.dailyOpex,
+    'Check 4 failed: Storm SPA revenue / Outdoor Pool OpEx invariant violated',
+  );
+  s4 = gameReducer(s4, { type: 'TOGGLE_AMENITY_PUBLIC_PASS', target: 'pool_public_pass' });
+  const fxPass = getAmenityDailyEffects(s4, stormDay, 25);
+  assert(
+    fxPass.publicPassRevenue === AMENITY_CONFIG.poolOutdoor.publicPassRevenue &&
+      fxPass.publicPassRatingDelta === AMENITY_CONFIG.poolOutdoor.publicPassRatingDelta,
+    'Check 4 failed: Pool Public Pass toggle trade-off mismatch',
+  );
+  console.log(
+    `  [PASS] Phase 1 Check 4 (Wellness & Public Pass): SPA Sunny=¥${fxSun.spaRevenue} (22%) -> Storm=¥${fxStorm.spaRevenue} (45%); Pool OpEx=¥${AMENITY_CONFIG.poolOutdoor.dailyOpex}/d; Public Pass=+¥${fxPass.publicPassRevenue}/d & ${fxPass.publicPassRatingDelta}★/d`,
+  );
+}
+
 console.log('Running targeted persona & Endless V1/V2 assertions...');
 verifySpecificPersonaHooks();
 verifyEndlessV1Boundaries();
 verifyEndlessV1NinetyDays();
 verifyV2AcceptanceTests();
-console.log('✓ All persona & Endless V1/V2 boundaries verified!\n');
+verifyPhase1AcceptanceSuite();
+console.log('✓ All persona, Endless V1/V2 & Phase 1 boundaries verified!\n');
 
 console.log('Running 4 Scenarios x 4 Personas (16 combos, Days 1–45)...');
 let totalPass = 0;

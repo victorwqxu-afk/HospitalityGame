@@ -72,6 +72,11 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const selectQuarterPolicyCard = useGameStore((s) => s.selectQuarterPolicyCard);
   const buyStarRepositioning = useGameStore((s) => s.buyStarRepositioning);
   const acquireAnnexBuilding = useGameStore((s) => s.acquireAnnexBuilding);
+  const startRoomUpgradeBatch = useGameStore((s) => s.startRoomUpgradeBatch);
+  const buildAmenity = useGameStore((s) => s.buildAmenity);
+  const toggleAmenityPublicPass = useGameStore((s) => s.toggleAmenityPublicPass);
+  const buyOtaCpcBoost = useGameStore((s) => s.buyOtaCpcBoost);
+  const signOtaGoldContract = useGameStore((s) => s.signOtaGoldContract);
   const retireEndless = useGameStore((s) => s.retireEndless);
   const dismissQuarterBriefing = useGameStore((s) => s.dismissQuarterBriefing);
   const replyGuestReview = useGameStore((s) => s.replyGuestReview);
@@ -439,6 +444,35 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     spawnPopup('🏗️ +20 间副楼', 'amber', 50, 32);
   };
 
+  const handleRoomUpgradeBatch: typeof startRoomUpgradeBatch = (upgradeId, batch) => {
+    playUpgradeBuilt();
+    startRoomUpgradeBatch(upgradeId, batch);
+    spawnPopup(lang === 'en' ? '🛠️ Room Upgrade' : '🛠️ 客房改造', 'lime', 50, 32);
+  };
+
+  const handleBuildAmenity: typeof buildAmenity = (amenityId) => {
+    playUpgradeBuilt();
+    buildAmenity(amenityId);
+    spawnPopup(lang === 'en' ? '🧖 Amenity Built' : '🧖 康体建成', 'lime', 50, 30);
+  };
+
+  const handleTogglePublicPass: typeof toggleAmenityPublicPass = (target) => {
+    playTick();
+    toggleAmenityPublicPass(target);
+  };
+
+  const handleBuyOtaCpc: typeof buyOtaCpcBoost = () => {
+    playUpgradeBuilt();
+    buyOtaCpcBoost();
+    spawnPopup(lang === 'en' ? '📈 OTA CPC Boost' : '📈 OTA竞价推流', 'cyan', 48, 34);
+  };
+
+  const handleSignOtaGold: typeof signOtaGoldContract = () => {
+    playUpgradeBuilt();
+    signOtaGoldContract();
+    spawnPopup(lang === 'en' ? '🤝 15d Gold Contract' : '🤝 15天金牌协议', 'amber', 50, 34);
+  };
+
   const handleOpenLeaderboard = async () => {
     const ok = await platform.openLeaderboard();
     if (!ok) {
@@ -547,6 +581,8 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                       preview={preview}
                       onUpdateDecision={(patch) => dispatch({ type: 'UPDATE_DECISION', patch })}
                       onConfirmDecision={handleConfirmDecision}
+                      onBuyOtaCpcBoost={handleBuyOtaCpc}
+                      onSignOtaGoldContract={handleSignOtaGold}
                     />
                   ))}
 
@@ -569,6 +605,9 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                   <AuditPhase
                     state={state}
                     onBuyUpgrade={handleBuyUpgrade}
+                    onStartRoomUpgradeBatch={handleRoomUpgradeBatch}
+                    onBuildAmenity={handleBuildAmenity}
+                    onToggleAmenityPublicPass={handleTogglePublicPass}
                     onRunMarketing={handleRunMarketing}
                     onRunExpansion={handleRunExpansion}
                     onBuyStarRepositioning={handleBuyStarRepositioning}

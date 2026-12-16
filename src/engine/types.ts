@@ -1,5 +1,9 @@
+import type { AmenitiesState, PoolTier } from '../data/amenities';
 import type { PersonaId } from '../data/personas';
+import type { RenovationDowntimeItem, RoomUpgradeId } from '../data/roomUpgrades';
 import type { LocalizedText, ScenarioId } from '../data/scenarios';
+
+export type { AmenitiesState, PoolTier, RenovationDowntimeItem, RoomUpgradeId };
 
 export type Difficulty = 'standard' | 'hard' | 'hell';
 
@@ -382,10 +386,23 @@ export interface DailyAuditResult {
   restaurantProfit: number;
   branchProfit: number;
   ancillaryProfit: number;
+  amenityRevenue: number;
+  spaRevenue: number;
+  publicPassRevenue: number;
   grossRevenue: number;
   turnoverRent: number;
   ffeReserve: number;
   crmMaintenanceCost: number;
+  memberPerkCost: number;
+  amenityOpex: number;
+  pointsFreeRooms: number;
+  pointsRedemptionLostRevenue: number;
+  renovationClosedRooms: number;
+  otaWeightBefore: number;
+  otaWeightAfter: number;
+  otaWeightDelta: number;
+  otaExposureMult: number;
+  otaGoldContractPenalty: number;
   starDecayPenalty: number;
   memberCashflowFrozen: boolean;
   otaCommitmentPenalty: number;
@@ -458,9 +475,19 @@ export interface GameState {
   rating: number;
   otaScore: number;
   otaRelation: number;
+  otaWeight: number;
+  lowOtaQuotaStreak: number;
+  highQuotaZeroOtaSalesStreak: number;
+  otaCpcBoostDaysLeft: number;
+  otaCpcCooldownDays: number;
+  otaGoldContractDaysLeft: number;
   facilityCondition: number;
   fairPrice: number;
   memberPool: number;
+  memberPromoCooldown: number;
+  memberPromoCountQuarter: number;
+  memberRoomNightsAcc: number;
+  daysSinceLastMemberPromo: number;
   extraRooms: number;
   renovationLevel: number;
   restaurantLevel: number;
@@ -468,6 +495,9 @@ export interface GameState {
   otaThrottleImmunityLeft: number;
   schedule: DaySchedule[];
   ownedUpgrades: UpgradeId[];
+  upgradedRoomCounts: Partial<Record<RoomUpgradeId, number>>;
+  renovationDowntimeQueue: RenovationDowntimeItem[];
+  amenities: AmenitiesState;
   activeBuffs: ActiveBuff[];
   activeModifiers: ActiveModifier[];
   accountsReceivable: ReceivableItem[];

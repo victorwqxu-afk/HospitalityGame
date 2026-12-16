@@ -1,4 +1,6 @@
+import { getAmenityAssetValue } from '../data/amenities';
 import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
+import { getRoomUpgradeAssetValue } from '../data/roomUpgrades';
 import { TOTAL_ROOMS } from './constants';
 import type { ExpansionActionId, GameState } from './types';
 import { UPGRADES } from './upgrades';
@@ -213,7 +215,7 @@ export function getTotalRooms(
 export function getMaxMemberPool(
   state: Pick<GameState, 'extraRooms' | 'baseTotalRooms' | 'hasAnnexAcquired'>,
 ): number {
-  return Math.max(150, getTotalRooms(state) * 6);
+  return Math.max(450, getTotalRooms(state) * 10);
 }
 
 export function getExpansionBonuses(
@@ -286,6 +288,8 @@ export function getHotelAssetValuation(state: GameState): number {
     const cfg = UPGRADES[id];
     if (cfg) total += Math.round(cfg.cost * 0.8);
   }
+  total += getRoomUpgradeAssetValue(state);
+  total += getAmenityAssetValue(state.amenities);
   if (state.hasStarRepositioning) {
     total += Math.max(
       0,

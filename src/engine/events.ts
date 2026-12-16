@@ -1,3 +1,4 @@
+import { AMENITY_EVENTS } from '../data/amenities';
 import { getEndlessTitleModifiers } from '../data/endlessTitles';
 import {
   ENDLESS_V2_CRISIS_EVENTS,
@@ -5,11 +6,13 @@ import {
   computeDynamicStaffBonusDemand,
 } from '../data/endlessV2';
 import { PERSONAS } from '../data/personas';
+import { getRoomUpgradeBonuses } from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioEvent } from '../data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS, getDifficultyConfig } from './constants';
 import { isOtaLocked, type ResolvedDayEffects, EMPTY_RESOLVED_EFFECTS } from './economy';
 import { endlessMilestoneToGameEvent, pickEndlessMilestoneEvent } from './endlessSystem';
 import { fallbackHintFromEffects, getGeneralEventEn } from './eventsI18n';
+import { getTotalRooms } from './expansions';
 import { nextFloat } from './rng';
 import type {
   ActiveBuff,
@@ -1891,11 +1894,12 @@ export function pickDailyEvent(state: GameState): {
   const generalEvents = DAILY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state)).map(
     enrichGeneralEvent,
   );
+  const amenityEvents = AMENITY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
   const endlessV2Events = state.isEndless
     ? ENDLESS_V2_CRISIS_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state))
     : [];
 
-  const allEligible = [...scenarioEvents, ...generalEvents, ...endlessV2Events];
+  const allEligible = [...scenarioEvents, ...generalEvents, ...amenityEvents, ...endlessV2Events];
   const unusedEligible = allEligible.filter((ev) => !state.usedEventIds.includes(ev.id));
   const pool = unusedEligible.length > 0 ? unusedEligible : allEligible;
 
@@ -1909,6 +1913,7 @@ export function pickDailyEvent(state: GameState): {
           ? diff.goodEventWeight
           : 1;
     if (ev.isScenarioExclusive) base *= 1.8;
+    if (ev.id.startsWith('amenity_')) base *= 1.6;
     if (ev.id.startsWith('endless_')) base *= 2.2;
     if (
       state.isEndless &&
@@ -2019,7 +2024,8 @@ export function resolveEventChoice(
   rngState: number;
 } {
   let rngState = state.rngState;
-  const hasSoundproofing = state.ownedUpgrades.includes('soundproofing');
+  const roomUpg = getRoomUpgradeBonuses(state, getTotalRooms(state));
+  const hasSoundproofing = state.ownedUpgrades.includes('soundproofing') || roomUpg.immuneNoise;
   const isNoiseEvent = NOISE_EVENT_IDS.has(event.id);
   const persona = PERSONAS[state.personaId ?? 'auditor'];
   const titleMods = getEndlessTitleModifiers(state);

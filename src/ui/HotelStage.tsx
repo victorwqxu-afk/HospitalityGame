@@ -65,10 +65,15 @@ export function HotelStage({
 
   const hasVipLounge = state.ownedUpgrades.includes('vip_lounge');
   const hasMiniapp = state.ownedUpgrades.includes('direct_miniapp');
-  const hasSoundproofing = state.ownedUpgrades.includes('soundproofing');
-  const hasMattress = state.ownedUpgrades.includes('mattress');
+  const hasSoundproofing =
+    state.ownedUpgrades.includes('soundproofing') ||
+    (state.upgradedRoomCounts?.heavy_hardfit ?? 0) >= totalRooms / 2;
+  const hasMattress =
+    state.ownedUpgrades.includes('mattress') ||
+    (state.upgradedRoomCounts?.sleep_core ?? 0) > 0;
   const hasLaundry = state.ownedUpgrades.includes('smart_laundry');
   const hasCoffee = state.ownedUpgrades.includes('lobby_coffee');
+  const amenities = state.amenities;
 
   let groupCount = 0;
   let otaCount = 0;
@@ -288,6 +293,13 @@ export function HotelStage({
             <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexWrap: 'wrap' }}>
               {renoTag && <span className={`roof-sign ${renoLv >= 3 ? 'gold' : ''}`}>{renoTag}</span>}
               {hasMiniapp && <span className="roof-sign">{lang === 'en' ? 'Direct' : '直订'}</span>}
+              {amenities?.hasGym && <span className="roof-sign" title={lang === 'en' ? 'Gym' : '健身房'}>🏋️</span>}
+              {amenities?.hasSpa && <span className="roof-sign" title={lang === 'en' ? 'Sauna/SPA' : '桑拿SPA'}>🧖</span>}
+              {amenities && amenities.poolTier !== 'none' && (
+                <span className="roof-sign" title={lang === 'en' ? 'Pool' : '泳池'}>
+                  {amenities.poolTier === 'indoor_heated' ? '🏊♨️' : '🏊'}
+                </span>
+              )}
               {mode === 'audit' && audit && totalRooms > audit.totalRooms && (
                 <span className="roof-sign">+{totalRooms - audit.totalRooms}</span>
               )}

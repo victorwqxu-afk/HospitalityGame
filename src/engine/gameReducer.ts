@@ -1,6 +1,20 @@
+import {
+  AMENITY_CONFIG,
+  DEFAULT_AMENITIES,
+  getStarRepositioningEffectiveCost,
+  type AmenityBuildActionId,
+  type AmenityToggleTarget,
+} from '../data/amenities';
 import { ENDLESS_TITLES, evaluateEndlessTitlesUnlock, getEndlessTitleModifiers } from '../data/endlessTitles';
 import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
 import { PERSONAS, type PersonaId } from '../data/personas';
+import {
+  ROOM_UPGRADES,
+  advanceRenovationQueue,
+  getRenovationClosedRooms,
+  getRoomUpgradeProgress,
+  type RoomUpgradeId,
+} from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
 import { evaluateDailyBoardKpi, evaluateIdleCashAssessment } from './boardKpi';
 import { generateQuarterSchedule } from './calendar';
@@ -49,6 +63,12 @@ import {
   RESTAURANT_TIERS,
   ROOM_EXPANSION_TIERS,
 } from './expansions';
+import {
+  MEMBER_SYSTEM_CONFIG,
+  canRunMemberPromo,
+  evaluateDormantMemberDecay,
+} from './memberSystem';
+import { OTA_WEIGHT_CONFIG, getOtaCpcCost } from './otaWeightSystem';
 import type {
   ActiveBuff,
   ActiveModifier,
@@ -89,6 +109,11 @@ export type GameAction =
   | { type: 'REVIVE_WITH_AD' }
   | { type: 'ACCEPT_BANKRUPTCY' }
   | { type: 'BUY_UPGRADE'; upgradeId: UpgradeId }
+  | { type: 'START_ROOM_UPGRADE_BATCH'; upgradeId: RoomUpgradeId; batch: 5 | 10 | 'all' }
+  | { type: 'BUILD_AMENITY'; amenityId: AmenityBuildActionId }
+  | { type: 'TOGGLE_AMENITY_PUBLIC_PASS'; target: AmenityToggleTarget }
+  | { type: 'BUY_OTA_CPC_BOOST' }
+  | { type: 'SIGN_OTA_GOLD_CONTRACT' }
   | { type: 'RUN_EXPANSION'; expansionId: ExpansionActionId }
   | { type: 'BUY_STAR_REPOSITIONING' }
   | { type: 'ACQUIRE_ANNEX_BUILDING' }
@@ -108,7 +133,12 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
   const schedule = state.schedule[state.day - 1];
   const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
   const totalRooms = getTotalRooms(state);
-  const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
+  const renoClosed = getRenovationClosedRooms(
+    state.renovationDowntimeQueue,
+    state.day,
+    totalRooms,
+  );
+  const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms - renoClosed);
   const marketFair = getMarketFairPrice(state, schedule);
   const adrCeiling = getEffectiveAdrCeiling(state, schedule);
   const adr = clamp(Math.round(marketFair / 10) * 10, MIN_ADR, adrCeiling);
@@ -128,6 +158,13 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
         Math.ceil(availableRooms * state.otaQuotaCommitment.minOtaRatio),
       );
       otaQuota = Math.max(otaQuota, committedMin);
+    }
+    if ((state.otaGoldContractDaysLeft ?? 0) > 0) {
+      const contractMin = Math.min(
+        availableRooms,
+        Math.ceil(availableRooms * OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio),
+      );
+      otaQuota = Math.max(otaQuota, contractMin);
     }
   }
 
@@ -166,7 +203,7 @@ export function createInitialGameState(
     Math.round((scenario.otaCommissionRate + persona.otaCommissionDelta) * 1000) / 1000,
   );
   const initialRating = roundRating(scenario.initialReputation + persona.reputationDelta);
-  const maxPool = Math.max(150, scenario.totalRooms * 6);
+  const maxPool = Math.max(450, scenario.totalRooms * 10);
   const initialMembers = Math.min(
     maxPool,
     Math.max(1, scenario.initialMemberPool + persona.memberPoolDelta),
@@ -215,9 +252,22 @@ export function createInitialGameState(
     rating: initialRating,
     otaScore: scenario.initialOtaScore,
     otaRelation: 60,
+    otaWeight:
+      personaId === 'tycoon'
+        ? OTA_WEIGHT_CONFIG.tycoonFrozenWeight
+        : OTA_WEIGHT_CONFIG.initialWeight,
+    lowOtaQuotaStreak: 0,
+    highQuotaZeroOtaSalesStreak: 0,
+    otaCpcBoostDaysLeft: 0,
+    otaCpcCooldownDays: 0,
+    otaGoldContractDaysLeft: 0,
     facilityCondition: INITIAL_FACILITY_CONDITION,
     fairPrice: scenario.initialFairPrice,
     memberPool: initialMembers,
+    memberPromoCooldown: 0,
+    memberPromoCountQuarter: 0,
+    memberRoomNightsAcc: 0,
+    daysSinceLastMemberPromo: 0,
     extraRooms: 0,
     renovationLevel: 0,
     restaurantLevel: 0,
@@ -225,6 +275,9 @@ export function createInitialGameState(
     otaThrottleImmunityLeft: persona.otaThrottleImmunityCharges,
     schedule,
     ownedUpgrades: [],
+    upgradedRoomCounts: {},
+    renovationDowntimeQueue: [],
+    amenities: { ...DEFAULT_AMENITIES },
     activeBuffs: [],
     activeModifiers: [],
     accountsReceivable: [],
@@ -357,6 +410,7 @@ function prepareQuarterTransition(
     schedule: nextSchedule,
     activeBuffs: nextBuffs,
     activeModifiers: nextModifiers,
+    memberPromoCountQuarter: 0,
     pendingQuarterBriefing: briefing,
     lastMacroCycleId: prevCycleId,
     activeMacroCycleId: cyclePick.cycle.id,
@@ -422,7 +476,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const schedule = state.schedule[state.day - 1];
       const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
       const totalRooms = getTotalRooms(state);
-      const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms);
+      const renoClosed = getRenovationClosedRooms(
+        state.renovationDowntimeQueue,
+        state.day,
+        totalRooms,
+      );
+      const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms - renoClosed);
       const adrCeiling = getEffectiveAdrCeiling(state, schedule);
       const otaLocked = isOtaLocked(state);
 
@@ -496,7 +555,16 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const activeCommit = state.otaQuotaCommitment;
       if (activeCommit && state.day <= activeCommit.endDay && !isOtaLocked(state)) {
         const preBuff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
-        const availBefore = Math.max(0, getTotalRooms(state) - preBuff.unavailableRooms);
+        const totalBefore = getTotalRooms(state);
+        const renoClosedBefore = getRenovationClosedRooms(
+          state.renovationDowntimeQueue,
+          state.day,
+          totalBefore,
+        );
+        const availBefore = Math.max(
+          0,
+          totalBefore - preBuff.unavailableRooms - renoClosedBefore,
+        );
         if (
           availBefore > 0 &&
           state.currentDecision.otaQuota / availBefore + 1e-9 < activeCommit.minOtaRatio
@@ -693,13 +761,18 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         consecutiveTightropeDays: titleEval.nextConsecutiveTightropeDays,
         activeEndlessTitles: titleEval.nextActiveTitles,
         boardFireReason: kpiUpdate.firedReason,
-        morningAlerts: [...kpiUpdate.alerts, ...titleAlerts],
+        morningAlerts: [...kpiUpdate.alerts, ...titleAlerts, ...settled.otaWeightUpdate.alerts],
         rating: settled.nextRating,
         otaScore: settled.nextOtaScore,
         otaRelation: settled.nextOtaRelation,
+        otaWeight: settled.otaWeightUpdate.weightAfter,
+        lowOtaQuotaStreak: settled.otaWeightUpdate.nextLowOtaQuotaStreak,
+        highQuotaZeroOtaSalesStreak: settled.otaWeightUpdate.nextHighQuotaZeroOtaSalesStreak,
+        otaGoldContractDaysLeft: settled.otaWeightUpdate.nextGoldContractDaysLeft,
         facilityCondition: settled.nextFacilityCondition,
         fairPrice: settled.nextFairPrice,
         memberPool: settled.nextMemberPool,
+        memberRoomNightsAcc: settled.nextMemberRoomNightsAcc,
         otaThrottleImmunityLeft: Math.max(
           0,
           (state.otaThrottleImmunityLeft ?? 0) - (resolved.consumedOtaImmunity ? 1 : 0),
@@ -837,9 +910,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case 'RUN_MARKETING_ACTION': {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
-      if (state.marketingUsedToday) return state;
       const cfg = MARKETING_ACTIONS[action.actionId];
-      if (!cfg || state.cash < cfg.cost) return state;
+      if (!cfg) return state;
+      const promoCheck = canRunMemberPromo(state, cfg.cost);
+      if (!promoCheck.allowed) return state;
 
       const maxPool = getMaxMemberPool(state);
       let nextPool = state.memberPool;
@@ -884,10 +958,191 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
       return {
         ...state,
-        cash: state.cash - cfg.cost,
+        cash: state.cash - promoCheck.cost,
         memberPool: nextPool,
         activeBuffs: nextBuffs,
         marketingUsedToday: action.actionId,
+        memberPromoCooldown: MEMBER_SYSTEM_CONFIG.promoCooldownDays,
+        memberPromoCountQuarter: (state.memberPromoCountQuarter ?? 0) + 1,
+        daysSinceLastMemberPromo: 0,
+      };
+    }
+
+    case 'START_ROOM_UPGRADE_BATCH': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const cfg = ROOM_UPGRADES[action.upgradeId];
+      if (!cfg) return state;
+      const totalRooms = getTotalRooms(state);
+      const prog = getRoomUpgradeProgress(state, action.upgradeId, totalRooms);
+      const batchCount =
+        action.batch === 'all' ? prog.remaining : Math.min(action.batch, prog.remaining);
+      if (batchCount <= 0) return state;
+      const cost = batchCount * cfg.costPerRoom;
+      if (state.cash < cost) return state;
+
+      const nextCash = Math.round(state.cash - cost);
+      if (cfg.downtimeDays <= 0) {
+        const nextCounts = {
+          ...(state.upgradedRoomCounts ?? {}),
+          [action.upgradeId]: prog.completed + batchCount,
+        };
+        return {
+          ...state,
+          cash: nextCash,
+          upgradedRoomCounts: nextCounts,
+        };
+      }
+
+      const nextQueue = [
+        ...(state.renovationDowntimeQueue ?? []),
+        {
+          id: `ren_d${state.day}_${action.upgradeId}_${(state.renovationDowntimeQueue ?? []).length + 1}`,
+          upgradeId: action.upgradeId,
+          rooms: batchCount,
+          remainingDays: cfg.downtimeDays,
+          activeFromDay: state.day + 1,
+        },
+      ];
+      return {
+        ...state,
+        cash: nextCash,
+        renovationDowntimeQueue: nextQueue,
+      };
+    }
+
+    case 'BUILD_AMENITY': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const am = { ...(state.amenities ?? DEFAULT_AMENITIES) };
+      let cost = 0;
+
+      if (action.amenityId === 'gym') {
+        if (am.hasGym) return state;
+        cost = AMENITY_CONFIG.gym.capex;
+        if (state.cash < cost) return state;
+        am.hasGym = true;
+      } else if (action.amenityId === 'spa') {
+        if (am.hasSpa) return state;
+        cost = AMENITY_CONFIG.spa.capex;
+        if (state.cash < cost) return state;
+        am.hasSpa = true;
+      } else if (action.amenityId === 'pool_outdoor') {
+        if (am.poolTier !== 'none') return state;
+        cost = AMENITY_CONFIG.poolOutdoor.capex;
+        if (state.cash < cost) return state;
+        am.poolTier = 'outdoor';
+      } else if (action.amenityId === 'pool_indoor') {
+        if (am.poolTier === 'indoor_heated') return state;
+        cost =
+          am.poolTier === 'outdoor'
+            ? AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex
+            : AMENITY_CONFIG.poolIndoor.capex;
+        if (state.cash < cost) return state;
+        am.poolTier = 'indoor_heated';
+      } else {
+        return state;
+      }
+
+      return {
+        ...state,
+        cash: Math.round(state.cash - cost),
+        amenities: am,
+      };
+    }
+
+    case 'TOGGLE_AMENITY_PUBLIC_PASS': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy
+      ) {
+        return state;
+      }
+      const am = { ...(state.amenities ?? DEFAULT_AMENITIES) };
+      if (action.target === 'gym_public_pass') {
+        if (!am.hasGym) return state;
+        am.gymPublicPass = !am.gymPublicPass;
+      } else if (action.target === 'pool_public_pass') {
+        if (am.poolTier === 'none') return state;
+        am.poolPublicPass = !am.poolPublicPass;
+      } else {
+        return state;
+      }
+      return {
+        ...state,
+        amenities: am,
+      };
+    }
+
+    case 'BUY_OTA_CPC_BOOST': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy ||
+        isOtaLocked(state) ||
+        (state.otaCpcCooldownDays ?? 0) > 0
+      ) {
+        return state;
+      }
+      const cost = getOtaCpcCost(state);
+      if (state.cash < cost) return state;
+      const auditPad = state.phase === 'audit' ? 1 : 0;
+      const nextWeight = clamp(
+        (state.otaWeight ?? OTA_WEIGHT_CONFIG.initialWeight) +
+          OTA_WEIGHT_CONFIG.cpcInstantWeightGain,
+        0,
+        100,
+      );
+      return {
+        ...state,
+        cash: Math.round(state.cash - cost),
+        otaCpcBoostDaysLeft: OTA_WEIGHT_CONFIG.cpcDurationDays + auditPad,
+        otaCpcCooldownDays: OTA_WEIGHT_CONFIG.cpcCooldownDays + auditPad,
+        otaWeight: nextWeight,
+      };
+    }
+
+    case 'SIGN_OTA_GOLD_CONTRACT': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy ||
+        isOtaLocked(state) ||
+        (state.otaGoldContractDaysLeft ?? 0) > 0
+      ) {
+        return state;
+      }
+      const auditPad = state.phase === 'audit' ? 1 : 0;
+      const nextWeight = Math.max(
+        OTA_WEIGHT_CONFIG.goldContractWeightFloor,
+        state.otaWeight ?? OTA_WEIGHT_CONFIG.initialWeight,
+      );
+      let nextDecision = state.currentDecision;
+      if (state.phase === 'morning' || state.phase === 'decision') {
+        const schedule = state.schedule[state.day - 1];
+        const buff = getBuffSummary(state.activeBuffs, state.activeModifiers ?? []);
+        const totalRooms = getTotalRooms(state);
+        const renoClosed = getRenovationClosedRooms(
+          state.renovationDowntimeQueue,
+          state.day,
+          totalRooms,
+        );
+        const availableRooms = Math.max(0, totalRooms - buff.unavailableRooms - renoClosed);
+        const groupRooms =
+          nextDecision.acceptGroup && schedule?.groupOffer
+            ? Math.min(availableRooms, schedule.groupOffer.rooms)
+            : 0;
+        const maxOta = Math.max(0, availableRooms - groupRooms);
+        const minContractQuota = Math.min(
+          maxOta,
+          Math.ceil(availableRooms * OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio),
+        );
+        nextDecision = {
+          ...nextDecision,
+          otaQuota: Math.max(nextDecision.otaQuota, minContractQuota),
+        };
+      }
+      return {
+        ...state,
+        otaGoldContractDaysLeft: OTA_WEIGHT_CONFIG.goldContractDays + auditPad,
+        otaWeight: nextWeight,
+        currentDecision: nextDecision,
       };
     }
 
@@ -945,7 +1200,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case 'BUY_STAR_REPOSITIONING': {
       if (state.phase !== 'audit' || state.pendingBankruptcy || !state.isEndless) return state;
       if (state.hasStarRepositioning) return state;
-      const cost = ENDLESS_V2_BALANCE.starRepositioningCost;
+      const cost = getStarRepositioningEffectiveCost(state);
       if (state.cash < cost) return state;
       const nextCash = Math.round(state.cash - cost);
       const nextOwnerValuation =
@@ -1108,6 +1363,31 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         });
       }
 
+      const renoAdvance = advanceRenovationQueue(
+        state.renovationDowntimeQueue,
+        state.upgradedRoomCounts,
+        nextDay,
+        getTotalRooms(state),
+      );
+      morningAlerts.push(...renoAdvance.alerts);
+
+      const dormantEval = evaluateDormantMemberDecay(
+        state.memberPool,
+        state.daysSinceLastMemberPromo ?? 0,
+        Boolean(state.marketingUsedToday),
+      );
+      if (dormantEval.decayedMembers > 0) {
+        morningAlerts.push({
+          zh: `📉 连续 10 天未投入会员促销维护，沉睡会员自然流失 ${dormantEval.decayedMembers} 人。`,
+          en: `📉 10 days without member promo caused ${dormantEval.decayedMembers} dormant members to churn.`,
+        });
+      }
+
+      const nextMemberPromoCooldown = Math.max(0, (state.memberPromoCooldown ?? 0) - 1);
+      const nextOtaCpcBoostDaysLeft = Math.max(0, (state.otaCpcBoostDaysLeft ?? 0) - 1);
+      const nextOtaCpcCooldownDays = Math.max(0, (state.otaCpcCooldownDays ?? 0) - 1);
+      const nextOtaGoldContractDaysLeft = Math.max(0, (state.otaGoldContractDaysLeft ?? 0) - 1);
+
       const titleEval = evaluateEndlessTitlesUnlock({
         ...state,
         isEndless: true,
@@ -1140,6 +1420,15 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           memberCashflowFreezeDaysLeft: nextFreezeDays,
           deferredCashQueue: remainingDeferredCash,
           otaQuotaCommitment: nextOtaCommitment,
+          memberPool: dormantEval.nextMemberPool,
+          daysSinceLastMemberPromo: dormantEval.nextDaysSincePromo,
+          memberPromoCooldown: nextMemberPromoCooldown,
+          memberPromoCountQuarter: 0,
+          otaCpcBoostDaysLeft: nextOtaCpcBoostDaysLeft,
+          otaCpcCooldownDays: nextOtaCpcCooldownDays,
+          otaGoldContractDaysLeft: nextOtaGoldContractDaysLeft,
+          upgradedRoomCounts: renoAdvance.nextCounts,
+          renovationDowntimeQueue: renoAdvance.nextQueue,
           morningAlerts,
           pendingBankruptcy: false,
         },
@@ -1305,6 +1594,33 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         });
       }
 
+      const renoAdvance = advanceRenovationQueue(
+        state.renovationDowntimeQueue,
+        state.upgradedRoomCounts,
+        nextDay,
+        getTotalRooms(state),
+      );
+      morningAlerts.push(...renoAdvance.alerts);
+
+      const dormantEval = evaluateDormantMemberDecay(
+        state.memberPool,
+        state.daysSinceLastMemberPromo ?? 0,
+        Boolean(state.marketingUsedToday),
+      );
+      if (dormantEval.decayedMembers > 0) {
+        morningAlerts.push({
+          zh: `📉 连续 10 天未投入会员促销维护，沉睡会员自然流失 ${dormantEval.decayedMembers} 人。`,
+          en: `📉 10 days without member promo caused ${dormantEval.decayedMembers} dormant members to churn.`,
+        });
+      }
+
+      const nextMemberPromoCooldown = Math.max(0, (state.memberPromoCooldown ?? 0) - 1);
+      const nextMemberPromoCountQuarter =
+        nextQuarter > (state.quarter ?? 1) ? 0 : (state.memberPromoCountQuarter ?? 0);
+      const nextOtaCpcBoostDaysLeft = Math.max(0, (state.otaCpcBoostDaysLeft ?? 0) - 1);
+      const nextOtaCpcCooldownDays = Math.max(0, (state.otaCpcCooldownDays ?? 0) - 1);
+      const nextOtaGoldContractDaysLeft = Math.max(0, (state.otaGoldContractDaysLeft ?? 0) - 1);
+
       const titleEval = evaluateEndlessTitlesUnlock({
         ...state,
         ownerValuation: nextOwnerValuation,
@@ -1355,6 +1671,15 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         memberCashflowFreezeDaysLeft: nextFreezeDays,
         deferredCashQueue: remainingDeferredCash,
         otaQuotaCommitment: nextOtaCommitment,
+        memberPool: dormantEval.nextMemberPool,
+        daysSinceLastMemberPromo: dormantEval.nextDaysSincePromo,
+        memberPromoCooldown: nextMemberPromoCooldown,
+        memberPromoCountQuarter: nextMemberPromoCountQuarter,
+        otaCpcBoostDaysLeft: nextOtaCpcBoostDaysLeft,
+        otaCpcCooldownDays: nextOtaCpcCooldownDays,
+        otaGoldContractDaysLeft: nextOtaGoldContractDaysLeft,
+        upgradedRoomCounts: renoAdvance.nextCounts,
+        renovationDowntimeQueue: renoAdvance.nextQueue,
         morningAlerts,
         pendingBankruptcy: nextCash < 0,
         currentEvent: null,

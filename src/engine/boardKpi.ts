@@ -34,7 +34,8 @@ export function evaluateDailyBoardKpi(
     | 'rolling15dStats'
     | 'lastGopMargin'
     | 'consecutiveHighGopChecks'
-  >,
+  > &
+    Partial<Pick<GameState, 'amenities'>>,
   audit: Pick<DailyAuditResult, 'grossRevenue' | 'operatingProfit'>,
   nextRating: number,
   nextFacilityCondition: number,
@@ -67,8 +68,11 @@ export function evaluateDailyBoardKpi(
   const nextConsecutiveLossDays =
     audit.operatingProfit < 0 ? (state.consecutiveLossDays ?? 0) + 1 : 0;
 
+  const effectiveBrandMinRating = state.amenities?.hasGym
+    ? Math.round((ENDLESS_V2_BALANCE.brandMinRating - 0.2) * 10) / 10
+    : ENDLESS_V2_BALANCE.brandMinRating;
   const isBrandViolated =
-    nextRating < ENDLESS_V2_BALANCE.brandMinRating ||
+    nextRating < effectiveBrandMinRating ||
     nextFacilityCondition < ENDLESS_V2_BALANCE.brandMinFacilityCondition;
   const nextBrandRedlineDays = isBrandViolated ? (state.brandRedlineDays ?? 0) + 1 : 0;
 
@@ -120,8 +124,8 @@ export function evaluateDailyBoardKpi(
 
   if (isBrandViolated && nextBrandRedlineDays < ENDLESS_V2_BALANCE.maxBrandRedlineDays) {
     alerts.push({
-      zh: `🏷️ 品牌摘牌警告：口碑<4.0或设施<50% 已持续 ${nextBrandRedlineDays}/${ENDLESS_V2_BALANCE.maxBrandRedlineDays} 天！`,
-      en: `🏷️ Brand Delisting Warning: Rating<4.0 or Facility<50% (${nextBrandRedlineDays}/${ENDLESS_V2_BALANCE.maxBrandRedlineDays}d)!`,
+      zh: `🏷️ 品牌摘牌警告：口碑<${effectiveBrandMinRating.toFixed(1)}或设施<50% 已持续 ${nextBrandRedlineDays}/${ENDLESS_V2_BALANCE.maxBrandRedlineDays} 天！`,
+      en: `🏷️ Brand Delisting Warning: Rating<${effectiveBrandMinRating.toFixed(1)} or Facility<50% (${nextBrandRedlineDays}/${ENDLESS_V2_BALANCE.maxBrandRedlineDays}d)!`,
     });
   }
 
@@ -252,6 +256,7 @@ export interface BoardKpiHudSummary {
   boardTrust: number;
   maxBoardTrust: number;
   gopMinMargin: number;
+  brandMinRating: number;
   consecutiveLossDays: number;
   maxConsecutiveLossDays: number;
   brandRedlineDays: number;
@@ -274,7 +279,8 @@ export function getBoardKpiHudSummary(
     | 'idleCashDays'
     | 'hasStarRepositioning'
     | 'hasAnnexAcquired'
-  >,
+  > &
+    Partial<Pick<GameState, 'amenities'>>,
 ): BoardKpiHudSummary {
   const rolling = state.rolling15dStats ?? { grossRevenue: 0, netProfit: 0, daysCounted: 0 };
   const rollingGopMargin =
@@ -287,12 +293,17 @@ export function getBoardKpiHudSummary(
   const daysUntilNextCheck =
     mod15 === 0 ? 0 : ENDLESS_V2_BALANCE.gopCheckIntervalDays - mod15;
 
+  const brandMinRating = state.amenities?.hasGym
+    ? Math.round((ENDLESS_V2_BALANCE.brandMinRating - 0.2) * 10) / 10
+    : ENDLESS_V2_BALANCE.brandMinRating;
+
   return {
     rollingGopMargin,
     daysUntilNextCheck,
     boardTrust: state.boardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust,
     maxBoardTrust: state.maxBoardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust,
     gopMinMargin: ENDLESS_V2_BALANCE.gopMinMargin,
+    brandMinRating,
     consecutiveLossDays: state.consecutiveLossDays ?? 0,
     maxConsecutiveLossDays: ENDLESS_V2_BALANCE.maxConsecutiveLossDays,
     brandRedlineDays: state.brandRedlineDays ?? 0,

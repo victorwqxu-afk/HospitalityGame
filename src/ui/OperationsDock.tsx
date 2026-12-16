@@ -8,6 +8,12 @@ import {
   STAFFING_MODES,
 } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
+import {
+  OTA_WEIGHT_CONFIG,
+  getEffectiveOtaExposure,
+  getOtaCpcCost,
+  getOtaQuotaWarningState,
+} from '../engine/otaWeightSystem';
 import type { DailyDecision, GameState } from '../engine/types';
 import { pickText, UI_TEXT } from '../i18n';
 import { useMetaStore } from '../store/useMetaStore';
@@ -17,6 +23,8 @@ interface OperationsDockProps {
   state: GameState;
   preview: DecisionForecastPreview;
   onUpdateDecision: (patch: Partial<DailyDecision>) => void;
+  onBuyOtaCpcBoost: () => void;
+  onSignOtaGoldContract: () => void;
   onConfirmDecision: () => void;
 }
 
@@ -24,6 +32,8 @@ export function OperationsDock({
   state,
   preview,
   onUpdateDecision,
+  onBuyOtaCpcBoost,
+  onSignOtaGoldContract,
   onConfirmDecision,
 }: OperationsDockProps) {
   const lang = useMetaStore((s) => s.language);
@@ -31,6 +41,13 @@ export function OperationsDock({
   const decision = state.currentDecision;
   const remAfterGroup = Math.max(0, preview.availableRooms - preview.groupRooms);
   const cycleDay = schedule.cycleDay ?? (((state.day - 1) % 30) + 1);
+
+  const otaExposure = getEffectiveOtaExposure(state);
+  const otaWarning = getOtaQuotaWarningState(state, schedule, preview.otaCap, preview.availableRooms);
+  const cpcCost = getOtaCpcCost(state);
+  const cpcCooldownLeft = Math.max(0, state.otaCpcCooldownDays ?? 0);
+  const cpcBoostDaysLeft = Math.max(0, state.otaCpcBoostDaysLeft ?? 0);
+  const goldDaysLeft = Math.max(0, state.otaGoldContractDaysLeft ?? 0);
 
   const upcomingMilestone = [
     MILESTONE_INFO.bill_day_10,
@@ -83,12 +100,12 @@ export function OperationsDock({
 
   return (
     <section className="dock-body phase-enter" aria-label={lang === 'en' ? 'Operations Console' : '今日经营控制台'}>
-      {/* Endless Morning Alerts (Deferred Cash Due / Freeze End / Commitment Completion) */}
+      {/* Endless Morning Alerts (Deferred Cash Due / Freeze End / Commitment Completion / Renovations) */}
       {(state.morningAlerts ?? []).length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           {(state.morningAlerts ?? []).map((alert, idx) => {
             const text = pickText(alert, lang);
-            const isDebit = text.includes(' -¥') || text.includes('扣款') || text.includes('Debit');
+            const isDebit = text.includes(' -¥') || text.includes('扣款') || text.includes('Debit') || text.includes('流失') || text.includes('违约');
             return (
               <div
                 key={idx}
@@ -103,7 +120,7 @@ export function OperationsDock({
         </div>
       )}
 
-      {/* Milestone & Morning Briefing Chip */}
+      {/* Milestone, Renovation Closure & Morning Briefing Chip */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', alignItems: 'center' }}>
         <span className="pill" style={{ whiteSpace: 'normal', lineHeight: 1.35 }}>
           📰 {pickText(schedule.morningHeadlineI18n, lang)}
@@ -112,6 +129,11 @@ export function OperationsDock({
           <span className="pill amber">
             {upcomingMilestone.day === cycleDay ? '🚨 ' : `⏳ D${state.day + (upcomingMilestone.day - cycleDay)} `}
             {upcomingLabel}
+          </span>
+        )}
+        {preview.renovationClosedRooms > 0 && (
+          <span id="renovation-closed-notice" className="pill coral tabular">
+            🛠️ {lang === 'en' ? `Reno Closed ${preview.renovationClosedRooms}R` : `改造停售 ${preview.renovationClosedRooms}间`}
           </span>
         )}
       </div>
@@ -248,14 +270,25 @@ export function OperationsDock({
         )}
       </div>
 
-      {/* OTA Quota Control (Locked at 0 when Real Estate Veteran Days 1-30) */}
+      {/* OTA Quota Control + Weight Game Theory */}
       <div
-        className={`glass-card ${preview.otaLocked ? 'amber-edge' : ''}`}
+        className={`glass-card ${preview.otaLocked || otaWarning.level === 'low' ? 'amber-edge' : otaWarning.level === 'peak_danger' || otaWarning.level === 'gold_breach' ? 'coral-edge' : ''}`}
         style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}
       >
-        <div className="card-row-between">
-          <span className="kicker">{pickText(UI_TEXT.otaQuotaLabel, lang)}</span>
-          <div style={{ display: 'flex', gap: '6px', fontSize: '11px' }} className="tabular">
+        <div className="card-row-between" style={{ gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flexWrap: 'wrap' }}>
+            <span className="kicker">{pickText(UI_TEXT.otaQuotaLabel, lang)}</span>
+            <span
+              id="ota-weight-badge"
+              className={`pill ${otaExposure.frozenByTycoon ? '' : otaExposure.tier.tone} tabular`}
+              style={{ fontSize: '10px', padding: '1px 6px' }}
+            >
+              {otaExposure.frozenByTycoon
+                ? `${pickText(UI_TEXT.otaWeightPrefix, lang)}：${pickText(UI_TEXT.otaWeightFrozenLabel, lang)}`
+                : `${pickText(UI_TEXT.otaWeightPrefix, lang)}：${pickText(otaExposure.tier.label, lang)} ${otaExposure.effectiveWeight} (${otaExposure.exposureMult.toFixed(2)}x)`}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: '5px', fontSize: '11px', flexShrink: 0 }} className="tabular">
             <span style={{ color: '#b45309', fontWeight: 700 }}>
               {pickText(UI_TEXT.otaQuotaAllocated, lang)} {preview.otaCap}
             </span>
@@ -276,6 +309,17 @@ export function OperationsDock({
             {hasEndlessTitle(state, 'ota_terminator')
               ? `⚔️ ${pickText(UI_TEXT.otaTerminatorNotice, lang)}`
               : `🏢 ${pickText(UI_TEXT.tycoonOtaNotice, lang)}`}
+          </div>
+        )}
+
+        {otaWarning.level !== 'none' && otaWarning.message && (
+          <div
+            id="ota-weight-warning"
+            data-warning-level={otaWarning.level}
+            className={`pill ${otaWarning.level === 'low' ? 'amber' : 'coral'}`}
+            style={{ whiteSpace: 'normal', lineHeight: 1.35 }}
+          >
+            {pickText(otaWarning.message, lang)}
           </div>
         )}
 
@@ -346,32 +390,61 @@ export function OperationsDock({
         </div>
 
         {!preview.otaLocked && (
-          <div className="preset-row">
-            <button
-              id="preset-all-ota"
-              type="button"
-              className={`preset-btn ${preview.otaCap === remAfterGroup ? 'active' : ''}`}
-              onClick={() => applyQuotaPreset('all_ota')}
-            >
-              {pickText(UI_TEXT.presetAllOta, lang)}
-            </button>
-            <button
-              id="preset-balanced"
-              type="button"
-              className="preset-btn"
-              onClick={() => applyQuotaPreset('balanced')}
-            >
-              {pickText(UI_TEXT.presetBalanced, lang)}
-            </button>
-            <button
-              id="preset-private-only"
-              type="button"
-              className={`preset-btn ${preview.otaCap === 0 ? 'active' : ''}`}
-              onClick={() => applyQuotaPreset('private_only')}
-            >
-              {pickText(UI_TEXT.presetPrivateOnly, lang)}
-            </button>
-          </div>
+          <>
+            <div className="preset-row">
+              <button
+                id="preset-all-ota"
+                type="button"
+                className={`preset-btn ${preview.otaCap === remAfterGroup ? 'active' : ''}`}
+                onClick={() => applyQuotaPreset('all_ota')}
+              >
+                {pickText(UI_TEXT.presetAllOta, lang)}
+              </button>
+              <button
+                id="preset-balanced"
+                type="button"
+                className="preset-btn"
+                onClick={() => applyQuotaPreset('balanced')}
+              >
+                {pickText(UI_TEXT.presetBalanced, lang)}
+              </button>
+              <button
+                id="preset-private-only"
+                type="button"
+                className={`preset-btn ${preview.otaCap === 0 ? 'active' : ''}`}
+                onClick={() => applyQuotaPreset('private_only')}
+              >
+                {pickText(UI_TEXT.presetPrivateOnly, lang)}
+              </button>
+            </div>
+
+            <div className="ota-tools-row">
+              <button
+                id="buy-ota-cpc-btn"
+                type="button"
+                className={`preset-btn ${cpcBoostDaysLeft > 0 ? 'active' : ''}`}
+                disabled={cpcCooldownLeft > 0 || state.cash < cpcCost}
+                onClick={onBuyOtaCpcBoost}
+              >
+                {cpcBoostDaysLeft > 0
+                  ? `${pickText(UI_TEXT.otaCpcActiveBadge, lang)} (${cpcBoostDaysLeft}d)`
+                  : cpcCooldownLeft > 0
+                    ? `${pickText(UI_TEXT.otaCpcBtn, lang)} (${lang === 'en' ? `CD ${cpcCooldownLeft}d` : `冷却${cpcCooldownLeft}天`})`
+                    : `${pickText(UI_TEXT.otaCpcBtn, lang)} · ¥${cpcCost.toLocaleString()}`}
+              </button>
+              <button
+                id="sign-ota-gold-btn"
+                type="button"
+                className={`preset-btn ${goldDaysLeft > 0 ? 'active' : ''}`}
+                disabled={goldDaysLeft > 0}
+                onClick={onSignOtaGoldContract}
+              >
+                {goldDaysLeft > 0
+                  ? `${pickText(UI_TEXT.otaGoldActiveBadge, lang)} (${goldDaysLeft}d · ≥${Math.round(OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio * 100)}%)`
+                  : `${pickText(UI_TEXT.otaGoldBtn, lang)} (-2%${lang === 'en' ? ' fee' : '佣'})`}
+              </button>
+            </div>
+          </>
         )}
       </div>
 
@@ -430,7 +503,6 @@ export function OperationsDock({
           {preview.estRoomsLow} ~ {preview.estRoomsHigh} / {preview.totalRooms} {pickText(UI_TEXT.roomsUnit, lang)}
         </span>
       </div>
-
 
       <button
         id="confirm-decision-btn"

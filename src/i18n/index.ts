@@ -149,4 +149,19 @@ export const UI_TEXT = {
     en: 'OTA Terminator Active: Platforms cut off; private members +12% demand & fair rate',
   },
   endlessTitlesSection: { zh: '无尽战绩称号', en: 'Endless Mastery Titles' },
+
+  // Phase 1: OTA Weight, Per-Key Room Renovations, Amenities & Member Limits
+  otaWeightPrefix: { zh: '推流', en: 'Exposure' },
+  otaWeightFrozenLabel: { zh: '冻结 50', en: 'Frozen 50' },
+  otaCpcBtn: { zh: '📣 CPC竞价推流', en: '📣 CPC Boost' },
+  otaCpcActiveBadge: { zh: 'CPC竞价保护中', en: 'CPC Boost Active' },
+  otaGoldBtn: { zh: '🤝 签15天金牌协议', en: '🤝 15d Gold Contract' },
+  otaGoldActiveBadge: { zh: '15天金牌协议中', en: 'Gold Contract Active' },
+  roomUpgradesTab: { zh: '客房改造', en: 'Rooms' },
+  amenitiesTab: { zh: '康体配套', en: 'Wellness' },
+  memberPointsLabel: { zh: '积分免房进度', en: 'Points Progress' },
+  memberPromoCooldownLabel: { zh: '推广冷却', en: 'Cooldown' },
+  memberPromoQuotaLabel: { zh: '本季次数', en: 'Quarter Limit' },
+  pointsFreeRoomsBadge: { zh: '🎁 积分免房兑换', en: '🎁 Points Free Rooms' },
+  publicPassToggle: { zh: '对外售卖居民月卡', en: 'Public Monthly Pass' },
 } as const;

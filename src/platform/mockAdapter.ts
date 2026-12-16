@@ -1,8 +1,11 @@
+import { DEFAULT_AMENITIES, type AmenitiesState, type PoolTier } from '../data/amenities';
 import { ENDLESS_TITLES } from '../data/endlessTitles';
 import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
 import { PERSONAS, type PersonaId } from '../data/personas';
+import { type RenovationDowntimeItem, type RoomUpgradeId } from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
 import { ENDLESS_FC_INFLATION_RATE, INITIAL_FACILITY_CONDITION } from '../engine/constants';
+import { OTA_WEIGHT_CONFIG } from '../engine/otaWeightSystem';
 import type {
   AdPlacement,
   BoardFireReason,
@@ -16,8 +19,9 @@ import type {
 } from '../engine/types';
 import type { MockAdRequester, PlatformBridge, RewardedAdResult } from './types';
 
-export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v4';
+export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v5';
 export const LEGACY_RUN_STORAGE_KEYS = [
+  'revpar_tycoon_active_run_v4',
   'revpar_tycoon_active_run_v3',
   'revpar_tycoon_active_run_v2',
 ] as const;
@@ -293,13 +297,112 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
         ? Math.max(0, Math.round(parsed.otaThrottleImmunityLeft))
         : 0,
     rating: Math.max(1.0, Math.min(5.0, parsed.rating as number)),
+    otaWeight:
+      typeof parsed.otaWeight === 'number' && Number.isFinite(parsed.otaWeight)
+        ? Math.max(0, Math.min(100, Math.round(parsed.otaWeight)))
+        : personaId === 'tycoon' && (parsed.day as number) <= 30
+          ? OTA_WEIGHT_CONFIG.tycoonFrozenWeight
+          : OTA_WEIGHT_CONFIG.initialWeight,
+    lowOtaQuotaStreak:
+      typeof parsed.lowOtaQuotaStreak === 'number' && Number.isFinite(parsed.lowOtaQuotaStreak)
+        ? Math.max(0, Math.round(parsed.lowOtaQuotaStreak))
+        : 0,
+    highQuotaZeroOtaSalesStreak:
+      typeof parsed.highQuotaZeroOtaSalesStreak === 'number' &&
+      Number.isFinite(parsed.highQuotaZeroOtaSalesStreak)
+        ? Math.max(0, Math.round(parsed.highQuotaZeroOtaSalesStreak))
+        : 0,
+    otaCpcBoostDaysLeft:
+      typeof parsed.otaCpcBoostDaysLeft === 'number' &&
+      Number.isFinite(parsed.otaCpcBoostDaysLeft)
+        ? Math.max(0, Math.round(parsed.otaCpcBoostDaysLeft))
+        : 0,
+    otaCpcCooldownDays:
+      typeof parsed.otaCpcCooldownDays === 'number' &&
+      Number.isFinite(parsed.otaCpcCooldownDays)
+        ? Math.max(0, Math.round(parsed.otaCpcCooldownDays))
+        : 0,
+    otaGoldContractDaysLeft:
+      typeof parsed.otaGoldContractDaysLeft === 'number' &&
+      Number.isFinite(parsed.otaGoldContractDaysLeft)
+        ? Math.max(0, Math.round(parsed.otaGoldContractDaysLeft))
+        : 0,
     fairPrice: Math.max(180, parsed.fairPrice as number),
     memberPool: Math.max(1, parsed.memberPool as number),
+    memberPromoCooldown:
+      typeof parsed.memberPromoCooldown === 'number' &&
+      Number.isFinite(parsed.memberPromoCooldown)
+        ? Math.max(0, Math.round(parsed.memberPromoCooldown))
+        : 0,
+    memberPromoCountQuarter:
+      typeof parsed.memberPromoCountQuarter === 'number' &&
+      Number.isFinite(parsed.memberPromoCountQuarter)
+        ? Math.max(0, Math.round(parsed.memberPromoCountQuarter))
+        : 0,
+    memberRoomNightsAcc:
+      typeof parsed.memberRoomNightsAcc === 'number' &&
+      Number.isFinite(parsed.memberRoomNightsAcc)
+        ? Math.max(0, Math.round(parsed.memberRoomNightsAcc))
+        : 0,
+    daysSinceLastMemberPromo:
+      typeof parsed.daysSinceLastMemberPromo === 'number' &&
+      Number.isFinite(parsed.daysSinceLastMemberPromo)
+        ? Math.max(0, Math.round(parsed.daysSinceLastMemberPromo))
+        : 0,
     extraRooms,
     renovationLevel,
     restaurantLevel,
     branchCount,
     ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
+    upgradedRoomCounts: (() => {
+      const rawCounts = parsed.upgradedRoomCounts;
+      const out: Partial<Record<RoomUpgradeId, number>> = {};
+      if (rawCounts && typeof rawCounts === 'object') {
+        for (const id of ['soft_decor', 'sleep_core', 'heavy_hardfit'] as const) {
+          const val = (rawCounts as Record<string, unknown>)[id];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            out[id] = Math.max(0, Math.min(maxRooms, Math.round(val)));
+          }
+        }
+      }
+      return out;
+    })(),
+    renovationDowntimeQueue: Array.isArray(parsed.renovationDowntimeQueue)
+      ? parsed.renovationDowntimeQueue.filter(
+          (item): item is RenovationDowntimeItem =>
+            Boolean(
+              item &&
+                typeof item.id === 'string' &&
+                (item.upgradeId === 'soft_decor' ||
+                  item.upgradeId === 'sleep_core' ||
+                  item.upgradeId === 'heavy_hardfit') &&
+                typeof item.rooms === 'number' &&
+                Number.isFinite(item.rooms) &&
+                item.rooms > 0 &&
+                typeof item.remainingDays === 'number' &&
+                Number.isFinite(item.remainingDays) &&
+                item.remainingDays > 0 &&
+                typeof item.activeFromDay === 'number' &&
+                Number.isFinite(item.activeFromDay),
+            ),
+        )
+      : [],
+    amenities: ((): AmenitiesState => {
+      const rawAm = parsed.amenities;
+      if (!rawAm || typeof rawAm !== 'object') return { ...DEFAULT_AMENITIES };
+      const poolTier: PoolTier =
+        rawAm.poolTier === 'outdoor' || rawAm.poolTier === 'indoor_heated'
+          ? rawAm.poolTier
+          : 'none';
+      const hasGym = Boolean(rawAm.hasGym);
+      return {
+        hasGym,
+        hasSpa: Boolean(rawAm.hasSpa),
+        poolTier,
+        gymPublicPass: hasGym && Boolean(rawAm.gymPublicPass),
+        poolPublicPass: poolTier !== 'none' && Boolean(rawAm.poolPublicPass),
+      };
+    })(),
     activeBuffs: Array.isArray(parsed.activeBuffs) ? parsed.activeBuffs : [],
     activeModifiers: Array.isArray(parsed.activeModifiers) ? parsed.activeModifiers : [],
     accountsReceivable: Array.isArray(parsed.accountsReceivable) ? parsed.accountsReceivable : [],

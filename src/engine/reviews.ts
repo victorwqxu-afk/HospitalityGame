@@ -131,6 +131,51 @@ export function generateNightReviews(
     });
   }
 
+  if ((audit.publicPassRevenue ?? 0) > 0) {
+    candidates.push({
+      icon: '🏊',
+      guestType: '年卡住客',
+      guestTypeI18n: { zh: '挑剔住客', en: 'Privacy-Minded Guest' },
+      stars: 3,
+      text: '康体区对外来办卡居民开放后早晚有点拥挤，私密感略下降。',
+      textI18n: {
+        zh: '康体区对外来办卡居民开放后早晚有点拥挤，私密感略下降。',
+        en: 'Wellness club felt crowded with local pass holders during peak hours.',
+      },
+      tone: 'bad',
+    });
+  }
+
+  if ((audit.pointsFreeRooms ?? 0) > 0) {
+    candidates.push({
+      icon: '🎁',
+      guestType: '钻石会员',
+      guestTypeI18n: { zh: '钻石会员', en: 'Loyalty VIP' },
+      stars: 5,
+      text: '攒够积分直接免房兑换住了一晚，还送迎宾礼遇太超值！',
+      textI18n: {
+        zh: '攒够积分直接免房兑换住了一晚，还送迎宾礼遇太超值！',
+        en: 'Redeemed accumulated points for a free room night plus VIP perks!',
+      },
+      tone: 'good',
+    });
+  }
+
+  if ((audit.spaRevenue ?? 0) > 0) {
+    candidates.push({
+      icon: '🧖',
+      guestType: '休闲住客',
+      guestTypeI18n: { zh: '休闲住客', en: 'Wellness Guest' },
+      stars: 5,
+      text: '不出酒店就能蒸桑拿做精油 SPA，下雨天待在店里也很放松。',
+      textI18n: {
+        zh: '不出酒店就能蒸桑拿做精油 SPA，下雨天待在店里也很放松。',
+        en: 'Loved unwinding in the sauna & spa right downstairs on a dreary evening.',
+      },
+      tone: 'good',
+    });
+  }
+
   if ((state.renovationLevel ?? 0) >= 1) {
     candidates.push({
       icon: '✨',

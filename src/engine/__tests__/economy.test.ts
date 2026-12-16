@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import {
+  AMENITY_CONFIG,
+  AMENITY_EVENTS,
+  DEFAULT_AMENITIES,
+  getAmenityDailyEffects,
+  getStarRepositioningEffectiveCost,
+} from '../../data/amenities';
 import { getEndlessTitleModifiers } from '../../data/endlessTitles';
 import { ENDLESS_MILESTONE_EVENTS } from '../../data/endlessV1';
 import {
@@ -7,6 +14,7 @@ import {
   getStarRepositioningDemandDecay,
 } from '../../data/endlessV2';
 import { PERSONAS } from '../../data/personas';
+import { ROOM_UPGRADES, getRenovationClosedRooms, getRoomUpgradeBonuses } from '../../data/roomUpgrades';
 import { SCENARIOS } from '../../data/scenarios';
 import { useGameStore } from '../../store/useGameStore';
 import { useMetaStore } from '../../store/useMetaStore';
@@ -39,6 +47,19 @@ import { DAILY_EVENTS, pickDailyEvent } from '../events';
 import { getHotelAssetValuation, getNextExpansionOffer, getTotalRooms } from '../expansions';
 import { createInitialGameState, gameReducer } from '../gameReducer';
 import { buildFinalReport } from '../grading';
+import {
+  MEMBER_SYSTEM_CONFIG,
+  calculateMemberNightSettlement,
+  canRunMemberPromo,
+  evaluateDormantMemberDecay,
+} from '../memberSystem';
+import {
+  OTA_WEIGHT_CONFIG,
+  evaluateDailyOtaWeightUpdate,
+  getEffectiveOtaExposure,
+  getOtaCpcCost,
+  getOtaQuotaWarningState,
+} from '../otaWeightSystem';
 import { generateNightReviews } from '../reviews';
 
 describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
@@ -74,14 +95,18 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
       audit.groupRevenue + audit.otaRevenue + audit.memberRevenue + audit.walkinRevenue,
     );
     expect(audit.commission).toBe(Math.round(audit.otaRevenue * audit.effectiveOtaCommissionRate));
+    expect(audit.memberPerkCost).toBe(audit.memberSold * MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom);
     expect(audit.operatingProfit).toBe(
       Math.round(
         audit.revenue -
           audit.commission +
           audit.restaurantProfit +
-          audit.branchProfit -
+          audit.branchProfit +
+          audit.amenityRevenue -
           audit.vc -
-          audit.fc,
+          audit.fc -
+          audit.memberPerkCost -
+          audit.amenityOpex,
       ),
     );
   });
@@ -647,4 +672,287 @@ describe('RevPAR Tycoon Scenarios, Personas, Economy & Endless Mode', () => {
     expect(migrated!.boardTrust).toBe(ENDLESS_V2_BALANCE.initialBoardTrust);
     expect(migrated!.activeEndlessTitles).toEqual([]);
   });
+
+  it('Phase 1 Module 1: enforces member promo cooldown, quarter cap, tiered CAC, 90% pricing, perks, 60-night redemption, dormant churn & backlash', () => {
+    let s = createInitialGameState(8101, { scenarioId: 'old_town', personaId: 'auditor' });
+    s = { ...s, phase: 'audit', cash: 200000, memberPool: 20 };
+
+    // <100 members -> 1.0x promo cost (600)
+    const promoCheckLow = canRunMemberPromo(s, 600);
+    expect(promoCheckLow.allowed).toBe(true);
+    expect(promoCheckLow.costMultiplier).toBe(1.0);
+    expect(promoCheckLow.cost).toBe(600);
+
+    s = gameReducer(s, { type: 'RUN_MARKETING_ACTION', actionId: 'member_coupon' });
+    expect(s.cash).toBe(199200);
+    expect(s.memberPromoCooldown).toBe(7);
+    expect(s.memberPromoCountQuarter).toBe(1);
+
+    // Cooldown strictly blocks even on next day
+    s = { ...s, marketingUsedToday: null };
+    const blockedCd = canRunMemberPromo(s, 600);
+    expect(blockedCd.allowed).toBe(false);
+    expect(blockedCd.reason).toBe('cooldown');
+
+    // Tiered CAC scaling & 3/quarter cap
+    expect(canRunMemberPromo({ ...s, memberPromoCooldown: 0, memberPool: 150 }, 600).cost).toBe(1080);
+    expect(canRunMemberPromo({ ...s, memberPromoCooldown: 0, memberPool: 320 }, 600).cost).toBe(1800);
+    const capBlocked = canRunMemberPromo(
+      { ...s, memberPromoCooldown: 0, memberPromoCountQuarter: 3 },
+      600,
+    );
+    expect(capBlocked.allowed).toBe(false);
+    expect(capBlocked.reason).toBe('quarter_limit');
+
+    // >300 memberPool halves natural conversion vs <=300
+    const belowCapSettle = simulateDaySettlement(
+      { ...s, memberPool: 80, memberPromoCooldown: 0 },
+      { adr: 300, otaQuota: 15, acceptGroup: false },
+    );
+    const aboveCapSettle = simulateDaySettlement(
+      { ...s, memberPool: 320, memberPromoCooldown: 0 },
+      { adr: 300, otaQuota: 15, acceptGroup: false },
+    );
+    expect(belowCapSettle.audit.memberSold).toBeGreaterThan(0);
+    expect(aboveCapSettle.nextMemberPool - 320).toBeLessThanOrEqual(
+      belowCapSettle.nextMemberPool - 80,
+    );
+
+    // 90% member discount + ¥30 perks + 60-night Points Free-Room Redemption
+    const redeemRes = calculateMemberNightSettlement({
+      memberSold: 10,
+      effectiveAdr: 300,
+      prevMemberRoomNightsAcc: 55,
+      memberCashflowFrozen: false,
+    });
+    expect(redeemRes.memberUnitPrice).toBe(270);
+    expect(redeemRes.pointsFreeRooms).toBe(3); // Math.min(5, Math.floor(10 * 0.35))
+    expect(redeemRes.paidMemberRooms).toBe(7);
+    expect(redeemRes.memberRevenue).toBe(7 * 270);
+    expect(redeemRes.pointsRedemptionLostRevenue).toBe(3 * 270);
+    expect(redeemRes.memberPerkCost).toBe(300);
+    expect(redeemRes.nextMemberRoomNightsAcc).toBe(5);
+
+    // 10-day dormant decay (10% pool churn)
+    const decayEval = evaluateDormantMemberDecay(100, 9, false);
+    expect(decayEval.decayedMembers).toBe(10);
+    expect(decayEval.nextMemberPool).toBe(90);
+    expect(decayEval.nextDaysSincePromo).toBe(0);
+
+    // <70% facility condition amplifies member negative rating drop by 1.5x
+    const healthyRep = simulateDaySettlement(
+      { ...s, memberPool: 40, rating: 4.5, facilityCondition: 88 },
+      { adr: 450, otaQuota: 15, acceptGroup: false, staffMode: 'lean' },
+    );
+    const poorRep = simulateDaySettlement(
+      { ...s, memberPool: 40, rating: 4.5, facilityCondition: 55 },
+      { adr: 450, otaQuota: 15, acceptGroup: false, staffMode: 'lean' },
+    );
+    expect(poorRep.audit.ratingDelta).toBeLessThan(healthyRep.audit.ratingDelta);
+  });
+
+  it('Phase 1 Module 2: tracks OTA weight tiers, weekend/peak 2x drop, zero-sales check, recovery, CPC boost, 15d contract & personas', () => {
+    const s = createInitialGameState(8202, { scenarioId: 'old_town', personaId: 'auditor' });
+    expect(s.otaWeight).toBe(70);
+    expect(getEffectiveOtaExposure(s).exposureMult).toBe(1.0);
+    expect(getEffectiveOtaExposure({ ...s, otaWeight: 85 }).exposureMult).toBe(1.3);
+    expect(getEffectiveOtaExposure({ ...s, otaWeight: 45 }).exposureMult).toBe(0.6);
+    expect(getEffectiveOtaExposure({ ...s, otaWeight: 30 }).exposureMult).toBe(0.2);
+
+    // Weekend 0% quota doubles drop (-24 instead of -12) & triggers manager alert
+    const weekendSchedule = { ...s.schedule[0], isWeekend: true, conditionId: 'weekend' as const };
+    const wkndDrop = evaluateDailyOtaWeightUpdate(s, {
+      daySchedule: weekendSchedule,
+      availableRooms: 30,
+      effectiveOtaQuota: 0,
+      otaSold: 0,
+    });
+    expect(wkndDrop.weightDelta).toBe(-24);
+    expect(wkndDrop.alerts.length).toBeGreaterThan(0);
+
+    // Warning preview levels (<35% amber, peak <30% red)
+    const normalSchedule = {
+      ...s.schedule[0],
+      isWeekend: false,
+      isPeakEvent: false,
+      conditionId: 'weekday_normal' as const,
+    };
+    expect(getOtaQuotaWarningState(s, normalSchedule, 9, 30).level).toBe('low');
+    expect(getOtaQuotaWarningState(s, weekendSchedule, 8, 30).level).toBe('peak_danger');
+
+    // Fake quota zero sales for 3 days -> -3 weight
+    const fakeRes = evaluateDailyOtaWeightUpdate(
+      { ...s, highQuotaZeroOtaSalesStreak: 2 },
+      { daySchedule: normalSchedule, availableRooms: 30, effectiveOtaQuota: 15, otaSold: 0 },
+    );
+    expect(fakeRes.weightDelta).toBe(-3);
+
+    // ota_bd halves drops and boosts gains by 1.5x
+    const bdDrop = evaluateDailyOtaWeightUpdate(
+      { ...s, personaId: 'ota_bd' },
+      { daySchedule: weekendSchedule, availableRooms: 30, effectiveOtaQuota: 0, otaSold: 0 },
+    );
+    expect(bdDrop.weightDelta).toBe(-12);
+
+    const bdGain = evaluateDailyOtaWeightUpdate(
+      { ...s, personaId: 'ota_bd', otaWeight: 60 },
+      { daySchedule: weekendSchedule, availableRooms: 30, effectiveOtaQuota: 20, otaSold: 10 },
+    );
+    expect(bdGain.weightDelta).toBe(9); // Math.round(6 * 1.5)
+
+    // Tycoon stays frozen at 50 during Days 1-30 and unfreezes on Day 31+
+    const tycoonDay1 = createInitialGameState(8202, { scenarioId: 'old_town', personaId: 'tycoon' });
+    expect(getEffectiveOtaExposure(tycoonDay1).frozenByTycoon).toBe(true);
+    expect(getEffectiveOtaExposure(tycoonDay1).effectiveWeight).toBe(50);
+    expect(getEffectiveOtaExposure({ ...tycoonDay1, day: 31 }).frozenByTycoon).toBe(false);
+
+    // CPC Boost (>=1.10x floor 3d + +8 weight + 7d CD) & 15d Gold Contract (floor 85, -2% comm, breach penalty)
+    let act: typeof s = { ...s, phase: 'decision', cash: 50000, otaWeight: 40, inflationMultiplier: 1.12 };
+    expect(getOtaCpcCost(act)).toBe(Math.round(OTA_WEIGHT_CONFIG.cpcBaseCost * 1.12));
+    act = gameReducer(act, { type: 'BUY_OTA_CPC_BOOST' });
+    expect(act.otaWeight).toBe(48);
+    expect(act.otaCpcBoostDaysLeft).toBe(3);
+    expect(getEffectiveOtaExposure(act).exposureMult).toBeCloseTo(1.1, 3);
+
+    act = gameReducer(act, { type: 'SIGN_OTA_GOLD_CONTRACT' });
+    expect(act.otaGoldContractDaysLeft).toBe(15);
+    expect(getEffectiveOtaExposure(act).effectiveWeight).toBe(85);
+    expect(getEffectiveOtaExposure(act).commissionDelta).toBeCloseTo(-0.02, 4);
+  });
+
+  it('Phase 1 Module 3: calculates per-key room renovation batches, closure queues, and weighted fair rate / VC bonuses', () => {
+    let s = createInitialGameState(8303, { scenarioId: 'old_town', personaId: 'auditor' });
+    s = { ...s, phase: 'audit', day: 5, cash: 500000 };
+    const totalRooms = getTotalRooms(s); // 30
+    const baseFair = getEffectiveBaseFairPrice(s);
+
+    // Soft decor: 0d closure -> immediate 5/30 weighted fair lift
+    s = gameReducer(s, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: 'soft_decor', batch: 5 });
+    expect(s.cash).toBe(500000 - 5 * ROOM_UPGRADES.soft_decor.costPerRoom);
+    expect(s.upgradedRoomCounts.soft_decor).toBe(5);
+    expect(getRenovationClosedRooms(s.renovationDowntimeQueue, s.day + 1, totalRooms)).toBe(0);
+    expect(getEffectiveBaseFairPrice(s)).toBe(Math.round(baseFair + (25 * 5) / 30));
+
+    // Sleep core: 10 rooms = -¥42,000, closes 10 rooms on Day 6, reopens on Day 7 with +95*(10/30) fair rate
+    const preSleepCash = s.cash;
+    const preSleepFair = getEffectiveBaseFairPrice(s);
+    s = gameReducer(s, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: 'sleep_core', batch: 10 });
+    expect(s.cash).toBe(preSleepCash - 42000);
+    s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.day).toBe(6);
+    expect(getRenovationClosedRooms(s.renovationDowntimeQueue, s.day, totalRooms)).toBe(10);
+    expect(estimateDecisionPreview(s, s.currentDecision).availableRooms).toBe(totalRooms - 10);
+
+    // Finish Day 6 -> advance to Day 7 when rooms reopen
+    s = gameReducer(s, { type: 'PROCEED_TO_DECISION' });
+    s = gameReducer(s, { type: 'CONFIRM_DECISION' });
+    s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: s.currentEvent!.choices[0].id, usedAd: false });
+    s = gameReducer(s, { type: 'PROCEED_TO_AUDIT' });
+    s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
+    expect(s.day).toBe(7);
+    expect(s.upgradedRoomCounts.sleep_core).toBe(10);
+    expect(getRenovationClosedRooms(s.renovationDowntimeQueue, s.day, totalRooms)).toBe(0);
+    expect(getEffectiveBaseFairPrice(s)).toBe(Math.round(preSleepFair + (95 * 10) / 30));
+
+    // Heavy hardfit: 15/30 rooms => -17.5% VC ratio & soundproofing immunity
+    const halfHard = getRoomUpgradeBonuses(
+      { upgradedRoomCounts: { heavy_hardfit: 15 } },
+      30,
+    );
+    expect(halfHard.vcMultiplier).toBeCloseTo(0.825, 4);
+    expect(halfHard.immuneNoise).toBe(true);
+  });
+
+  it('Phase 1 Module 4: models gym, counter-cyclical SPA, pool tiers, public monthly pass trade-off & events', () => {
+    let s = createInitialGameState(8404, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    s = { ...s, phase: 'audit', isEndless: true, cash: 2_000_000 };
+
+    // Build Gym (-120k), lowers Star Repositioning cost by ¥50k and Board brand threshold to 3.8★
+    s = gameReducer(s, { type: 'BUILD_AMENITY', amenityId: 'gym' });
+    expect(s.amenities.hasGym).toBe(true);
+    expect(getStarRepositioningEffectiveCost(s)).toBe(ENDLESS_V2_BALANCE.starRepositioningCost - 50000);
+    const gymKpi = evaluateDailyBoardKpi(
+      s,
+      { grossRevenue: 10000, operatingProfit: 50000 },
+      3.85,
+      90,
+    );
+    expect(gymKpi.brandRedlineDays).toBe(0);
+
+    // Build SPA (-280k) & verify rainy counter-cyclical 45% vs sunny 22%
+    s = gameReducer(s, { type: 'BUILD_AMENITY', amenityId: 'spa' });
+    const sunnyWeekday = {
+      ...s.schedule[0],
+      weather: 'sunny' as const,
+      isWeekend: false,
+      conditionId: 'weekday_normal' as const,
+    };
+    const rainyWeekday = {
+      ...s.schedule[0],
+      weather: 'rain' as const,
+      isWeekend: false,
+      conditionId: 'weekday_rain' as const,
+    };
+    const sunEffects = getAmenityDailyEffects(s, sunnyWeekday, 20);
+    const rainEffects = getAmenityDailyEffects(s, rainyWeekday, 20);
+    expect(sunEffects.spaRevenue).toBe(Math.round(20 * 0.22 * 160));
+    expect(rainEffects.isSpaCounterCyclical).toBe(true);
+    expect(rainEffects.spaRevenue).toBe(Math.round(20 * 0.45 * 160));
+
+    // Build Outdoor Pool (-400k), rain = 0 demand bonus but ¥2,200 OpEx still charged; upgrade to Indoor Heated (-400k diff)
+    s = gameReducer(s, { type: 'BUILD_AMENITY', amenityId: 'pool_outdoor' });
+    expect(s.amenities.poolTier).toBe('outdoor');
+    const outRain = getAmenityDailyEffects(s, rainyWeekday, 20);
+    expect(outRain.demandDelta).toBeCloseTo(AMENITY_CONFIG.gym.weekdayDemandBonus, 4);
+    expect(outRain.dailyOpex).toBe(350 + 1200 + 2200);
+
+    // Public Monthly Pass toggles: +¥450 + ¥1,600 = +¥2,050/d and -0.030★/d penalty
+    s = gameReducer(s, { type: 'TOGGLE_AMENITY_PUBLIC_PASS', target: 'gym_public_pass' });
+    s = gameReducer(s, { type: 'TOGGLE_AMENITY_PUBLIC_PASS', target: 'pool_public_pass' });
+    const passFx = getAmenityDailyEffects(s, sunnyWeekday, 20);
+    expect(passFx.publicPassRevenue).toBe(2050);
+    expect(passFx.publicPassRatingDelta).toBeCloseTo(-0.03, 4);
+
+    const preIndCash = s.cash;
+    s = gameReducer(s, { type: 'BUILD_AMENITY', amenityId: 'pool_indoor' });
+    expect(s.amenities.poolTier).toBe('indoor_heated');
+    expect(s.cash).toBe(preIndCash - AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex);
+
+    // Amenity events obey semi-transparent riskHint & become eligible
+    expect(AMENITY_EVENTS).toHaveLength(3);
+    for (const ev of AMENITY_EVENTS) {
+      for (const c of ev.choices) {
+        expect(c.riskHint?.zh ?? '').not.toMatch(/[+-]¥?\d/);
+      }
+    }
+    const pickedPool = Array.from(
+      { length: 24 },
+      (_, idx) => pickDailyEvent({ ...s, day: s.day + idx, rngState: 12345 + idx * 7919 }).event.id,
+    );
+    expect(pickedPool.some((id) => AMENITY_EVENTS.some((ev) => ev.id === id))).toBe(true);
+  });
+
+  it('Phase 1 Module 5: safely migrates v4 saves lacking Phase 1 fields into v5 defaults', () => {
+    const base = createInitialGameState(9505, { scenarioId: 'old_town', personaId: 'ota_bd' });
+    const v4Mock = { ...base, cash: 123456 } as Record<string, unknown>;
+    delete v4Mock.otaWeight;
+    delete v4Mock.memberPromoCooldown;
+    delete v4Mock.memberPromoCountQuarter;
+    delete v4Mock.memberRoomNightsAcc;
+    delete v4Mock.daysSinceLastMemberPromo;
+    delete v4Mock.upgradedRoomCounts;
+    delete v4Mock.renovationDowntimeQueue;
+    delete v4Mock.amenities;
+
+    const migrated = sanitizeSavedRun(v4Mock);
+    expect(migrated).not.toBeNull();
+    expect(migrated!.otaWeight).toBe(OTA_WEIGHT_CONFIG.initialWeight);
+    expect(migrated!.memberPromoCooldown).toBe(0);
+    expect(migrated!.memberPromoCountQuarter).toBe(0);
+    expect(migrated!.memberRoomNightsAcc).toBe(0);
+    expect(migrated!.upgradedRoomCounts).toEqual({});
+    expect(migrated!.renovationDowntimeQueue).toEqual([]);
+    expect(migrated!.amenities).toEqual(DEFAULT_AMENITIES);
+  });
 });
+

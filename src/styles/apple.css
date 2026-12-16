@@ -149,3 +149,23 @@ html, body, .app-stage { background: var(--bg); color: var(--text-body); font-fa
 .layout-mobile .hotel-stage { border-radius: var(--r-panel); }
 
 @media (hover: none) { .choice-card:hover, .wizard-card:hover, .policy-card:hover { box-shadow: none; } }
+
+.room-upgrade-card, .amenity-card, .promo-limit-bar {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  box-shadow: none;
+  color: var(--text-body);
+}
+.amenity-card.owned { background: var(--accent-soft); }
+.room-progress-track { background: var(--track); }
+.amenity-pass-btn {
+  border-radius: 999px;
+  border-color: var(--hairline);
+  background: rgba(0, 0, 0, .03);
+}
+.amenity-pass-btn.active {
+  background: #fff7ed;
+  border-color: rgba(217, 119, 6, .45);
+  color: #b45309;
+}

@@ -242,9 +242,19 @@
   max-width: 190px;
 }
 
-.layout-mobile .tab-bar.cols-4 .tab-btn {
-  font-size: 10.5px;
+.layout-mobile .tab-bar.cols-4 .tab-btn,
+.layout-mobile .tab-bar.cols-5 .tab-btn {
+  font-size: 10px;
   padding: 0 2px;
+}
+
+.layout-mobile .ota-tools-row .preset-btn {
+  font-size: 10px;
+  padding: 0 4px;
+}
+
+.layout-mobile .amenity-build-row {
+  grid-template-columns: 1fr;
 }
 
 /* TapTap Host Mobile Portrait Top Capsule Safe Clearance */

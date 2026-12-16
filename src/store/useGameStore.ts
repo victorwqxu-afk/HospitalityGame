@@ -1,4 +1,6 @@
+import type { AmenityBuildActionId, AmenityToggleTarget } from '../data/amenities';
 import type { PersonaId } from '../data/personas';
+import type { RoomUpgradeId } from '../data/roomUpgrades';
 import type { ScenarioId } from '../data/scenarios';
 import {
   createInitialGameState,
@@ -25,6 +27,11 @@ export interface GameStoreState {
   selectQuarterPolicyCard: (cardId: string) => void;
   buyStarRepositioning: () => void;
   acquireAnnexBuilding: () => void;
+  startRoomUpgradeBatch: (upgradeId: RoomUpgradeId, batch: 5 | 10 | 'all') => void;
+  buildAmenity: (amenityId: AmenityBuildActionId) => void;
+  toggleAmenityPublicPass: (target: AmenityToggleTarget) => void;
+  buyOtaCpcBoost: () => void;
+  signOtaGoldContract: () => void;
   retireEndless: () => void;
   dismissQuarterBriefing: () => void;
   replyGuestReview: (reviewIndex: number) => void;
@@ -81,6 +88,26 @@ export const useGameStore = createStore<GameStoreState>((set) => ({
 
   acquireAnnexBuilding: () => {
     useGameStore.getState().dispatch({ type: 'ACQUIRE_ANNEX_BUILDING' });
+  },
+
+  startRoomUpgradeBatch: (upgradeId, batch) => {
+    useGameStore.getState().dispatch({ type: 'START_ROOM_UPGRADE_BATCH', upgradeId, batch });
+  },
+
+  buildAmenity: (amenityId) => {
+    useGameStore.getState().dispatch({ type: 'BUILD_AMENITY', amenityId });
+  },
+
+  toggleAmenityPublicPass: (target) => {
+    useGameStore.getState().dispatch({ type: 'TOGGLE_AMENITY_PUBLIC_PASS', target });
+  },
+
+  buyOtaCpcBoost: () => {
+    useGameStore.getState().dispatch({ type: 'BUY_OTA_CPC_BOOST' });
+  },
+
+  signOtaGoldContract: () => {
+    useGameStore.getState().dispatch({ type: 'SIGN_OTA_GOLD_CONTRACT' });
   },
 
   retireEndless: () => {

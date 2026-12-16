@@ -203,7 +203,11 @@ export function Masthead({
                   </span>
                 </div>
                 <div className="kpi-tooltip-row">
-                  <span>{lang === 'en' ? 'Brand / Facility' : '品牌口碑/老化红线'}</span>
+                  <span>
+                    {lang === 'en'
+                      ? `Brand (<${kpiSummary.brandMinRating.toFixed(1)}★/50%)`
+                      : `品牌/老化 (<${kpiSummary.brandMinRating.toFixed(1)}★/50%)`}
+                  </span>
                   <span className="tabular">
                     {kpiSummary.brandRedlineDays}/{kpiSummary.maxBrandRedlineDays}d
                   </span>

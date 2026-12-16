@@ -1,7 +1,19 @@
 import { useState } from 'react';
+import {
+  AMENITY_CONFIG,
+  DEFAULT_AMENITIES,
+  getStarRepositioningEffectiveCost,
+  type AmenityBuildActionId,
+  type AmenityToggleTarget,
+} from '../data/amenities';
 import { getEndlessTitleModifiers } from '../data/endlessTitles';
 import { ENDLESS_V2_BALANCE, getStarRepositioningDemandDecay } from '../data/endlessV2';
 import { PERSONAS } from '../data/personas';
+import {
+  ROOM_UPGRADE_LIST,
+  getRoomUpgradeProgress,
+  type RoomUpgradeId,
+} from '../data/roomUpgrades';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
   BRIDGE_LOAN_PRINCIPAL,
@@ -11,7 +23,12 @@ import {
   MAINTENANCE_RESTORE,
   MAX_DAYS,
 } from '../engine/constants';
-import { getNextExpansionOffer } from '../engine/expansions';
+import { getNextExpansionOffer, getTotalRooms } from '../engine/expansions';
+import {
+  MEMBER_SYSTEM_CONFIG,
+  canRunMemberPromo,
+  getMemberPromoCostMultiplier,
+} from '../engine/memberSystem';
 import { generateNightReviews } from '../engine/reviews';
 import type {
   ExpansionActionId,
@@ -19,13 +36,16 @@ import type {
   MarketingActionId,
   UpgradeId,
 } from '../engine/types';
-import { MARKETING_ACTION_LIST, UPGRADE_LIST } from '../engine/upgrades';
+import { MARKETING_ACTION_LIST } from '../engine/upgrades';
 import { pickText, UI_TEXT } from '../i18n';
 import { useMetaStore } from '../store/useMetaStore';
 
 interface AuditPhaseProps {
   state: GameState;
-  onBuyUpgrade: (id: UpgradeId) => void;
+  onBuyUpgrade?: (id: UpgradeId) => void;
+  onStartRoomUpgradeBatch: (upgradeId: RoomUpgradeId, batch: 5 | 10 | 'all') => void;
+  onBuildAmenity: (amenityId: AmenityBuildActionId) => void;
+  onToggleAmenityPublicPass: (target: AmenityToggleTarget) => void;
   onRunMarketing: (id: MarketingActionId) => void;
   onRunExpansion: (id: ExpansionActionId) => void;
   onBuyStarRepositioning: () => void;
@@ -45,7 +65,9 @@ const EXPANSION_ORDER: ExpansionActionId[] = [
 
 export function AuditPhase({
   state,
-  onBuyUpgrade,
+  onStartRoomUpgradeBatch,
+  onBuildAmenity,
+  onToggleAmenityPublicPass,
   onRunMarketing,
   onRunExpansion,
   onBuyStarRepositioning,
@@ -56,7 +78,7 @@ export function AuditPhase({
   onAdvanceDay,
 }: AuditPhaseProps) {
   const lang = useMetaStore((s) => s.language);
-  const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'marketing' | 'heavy'>('scale');
+  const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'amenities' | 'marketing' | 'heavy'>('scale');
   const [showLedger, setShowLedger] = useState(false);
 
   const audit = state.lastAudit;
@@ -84,6 +106,10 @@ export function AuditPhase({
     state.facilityCondition < 99.5;
   const canInvest = state.isEndless || state.day < MAX_DAYS;
   const starDecay = state.isEndless ? getStarRepositioningDemandDecay(state) : 0;
+  const totalRooms = getTotalRooms(state);
+  const am = state.amenities ?? DEFAULT_AMENITIES;
+  const starCost = getStarRepositioningEffectiveCost(state);
+  const promoMult = getMemberPromoCostMultiplier(state.memberPool);
 
   return (
     <section className="dock-body phase-enter">
@@ -155,6 +181,21 @@ export function AuditPhase({
                   🌙 +{audit.clearanceSold}
                 </span>
               )}
+              {(audit.pointsFreeRooms ?? 0) > 0 && (
+                <span className="pill amber tabular">
+                  🎁 {lang === 'en' ? `Free Pts ×${audit.pointsFreeRooms}` : `积分免房 ×${audit.pointsFreeRooms}`}
+                </span>
+              )}
+              {(audit.amenityRevenue ?? 0) > 0 && (
+                <span className="pill cyan tabular">
+                  🧖 {lang === 'en' ? 'Wellness' : '康体'} +¥{audit.amenityRevenue.toLocaleString()}
+                </span>
+              )}
+              {(audit.otaWeightDelta ?? 0) !== 0 && (
+                <span className={`pill ${(audit.otaWeightDelta ?? 0) > 0 ? 'lime' : 'coral'} tabular`}>
+                  ⚖️ OTA {(audit.otaWeightDelta ?? 0) > 0 ? '+' : ''}{audit.otaWeightDelta}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -162,7 +203,11 @@ export function AuditPhase({
         {/* Income vs Expense Bar */}
         {(() => {
           const totalInflow =
-            audit.revenue + audit.restaurantProfit + audit.branchProfit + audit.ancillaryProfit;
+            audit.revenue +
+            audit.restaurantProfit +
+            audit.branchProfit +
+            audit.ancillaryProfit +
+            (audit.amenityRevenue ?? 0);
           const totalOutflow =
             audit.commission +
             audit.vc +
@@ -170,7 +215,10 @@ export function AuditPhase({
             (audit.turnoverRent ?? 0) +
             (audit.ffeReserve ?? 0) +
             (audit.crmMaintenanceCost ?? 0) +
-            audit.otaCommitmentPenalty;
+            (audit.memberPerkCost ?? 0) +
+            (audit.amenityOpex ?? 0) +
+            audit.otaCommitmentPenalty +
+            (audit.otaGoldContractPenalty ?? 0);
           const totalFlow = Math.max(1, totalInflow + totalOutflow);
           const inflowPct = Math.round((totalInflow / totalFlow) * 100);
           return (
@@ -245,6 +293,16 @@ export function AuditPhase({
                     <td style={{ color: '#0369a1' }}>+¥{audit.clearanceRevenue.toLocaleString()}</td>
                   </tr>
                 )}
+                {(audit.pointsFreeRooms ?? 0) > 0 && (
+                  <tr>
+                    <td>
+                      🎁 {lang === 'en'
+                        ? `Points Free-Room Redemption (${audit.pointsFreeRooms}R · ¥0 fee, -¥${(audit.pointsRedemptionLostRevenue ?? 0).toLocaleString()} value)`
+                        : `积分免房兑换 (${audit.pointsFreeRooms} 间 · 免房费 ¥0，让渡 ¥${(audit.pointsRedemptionLostRevenue ?? 0).toLocaleString()})`}
+                    </td>
+                    <td style={{ color: '#b45309' }}>¥0</td>
+                  </tr>
+                )}
                 <tr>
                   <td>
                     － {lang === 'en' ? 'OTA Commission' : 'OTA 抽佣'} ({Math.round(audit.effectiveOtaCommissionRate * 100)}%)
@@ -258,6 +316,16 @@ export function AuditPhase({
                   </td>
                   <td>-¥{(audit.vc + audit.fc).toLocaleString()}</td>
                 </tr>
+                {(audit.memberPerkCost ?? 0) > 0 && (
+                  <tr>
+                    <td>
+                      － {lang === 'en'
+                        ? `Member Welcome Perks (${audit.memberSold}R × ¥30)`
+                        : `会员礼遇成本 (${audit.memberSold} 间 × ¥30)`}
+                    </td>
+                    <td style={{ color: '#b45309' }}>-¥{audit.memberPerkCost.toLocaleString()}</td>
+                  </tr>
+                )}
                 {(audit.turnoverRent ?? 0) > 0 && (
                   <tr>
                     <td>
@@ -310,6 +378,42 @@ export function AuditPhase({
                     </td>
                   </tr>
                 )}
+                {(audit.spaRevenue ?? 0) > 0 && (
+                  <tr>
+                    <td>
+                      ＋ {lang === 'en'
+                        ? `Sauna / SPA Net Revenue${
+                            state.schedule[audit.day - 1]?.weather === 'rain' ||
+                            state.schedule[audit.day - 1]?.weather === 'extreme' ||
+                            state.schedule[audit.day - 1]?.conditionId === 'weekday_rain' ||
+                            state.activeMacroCycleId === 'corp_winter'
+                              ? ' (🌧️ 45%)'
+                              : ''
+                          }`
+                        : `桑拿 / SPA 独立营收${
+                            state.schedule[audit.day - 1]?.weather === 'rain' ||
+                            state.schedule[audit.day - 1]?.weather === 'extreme' ||
+                            state.schedule[audit.day - 1]?.conditionId === 'weekday_rain' ||
+                            state.activeMacroCycleId === 'corp_winter'
+                              ? '（🌧️ 反周期 45%）'
+                              : ''
+                          }`}
+                    </td>
+                    <td style={{ color: 'var(--lime-bright)' }}>+¥{audit.spaRevenue.toLocaleString()}</td>
+                  </tr>
+                )}
+                {(audit.publicPassRevenue ?? 0) > 0 && (
+                  <tr>
+                    <td>＋ {lang === 'en' ? 'Wellness Public Monthly Pass' : '康体对外居民月卡营收'}</td>
+                    <td style={{ color: '#0369a1' }}>+¥{audit.publicPassRevenue.toLocaleString()}</td>
+                  </tr>
+                )}
+                {(audit.amenityOpex ?? 0) > 0 && (
+                  <tr>
+                    <td>－ {lang === 'en' ? 'Wellness Amenities Daily OpEx' : '康体配套每日运维成本'}</td>
+                    <td style={{ color: '#b45309' }}>-¥{audit.amenityOpex.toLocaleString()}</td>
+                  </tr>
+                )}
                 <tr className="ledger-total">
                   <td>{lang === 'en' ? 'Operating Profit' : '营业净利润'}</td>
                   <td style={{ color: audit.operatingProfit >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
@@ -321,6 +425,14 @@ export function AuditPhase({
                     <td>{lang === 'en' ? 'OTA Quota Breach Penalty' : 'OTA 保底对赌违约罚金'}</td>
                     <td style={{ color: 'var(--coral)' }}>
                       -¥{audit.otaCommitmentPenalty.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {(audit.otaGoldContractPenalty ?? 0) > 0 && (
+                  <tr>
+                    <td>{lang === 'en' ? 'OTA Gold Contract Breach Penalty' : 'OTA 金牌协议违约罚金'}</td>
+                    <td style={{ color: 'var(--coral)' }}>
+                      -¥{audit.otaGoldContractPenalty.toLocaleString()}
                     </td>
                   </tr>
                 )}
@@ -481,7 +593,7 @@ export function AuditPhase({
             </span>
           </div>
 
-          <div className={`tab-bar ${state.isEndless ? 'cols-4' : 'cols-3'}`} style={{ marginBottom: '8px' }}>
+          <div className={`tab-bar ${state.isEndless ? 'cols-5' : 'cols-4'}`} style={{ marginBottom: '8px' }}>
             <button
               id="tab-scale"
               type="button"
@@ -496,7 +608,15 @@ export function AuditPhase({
               className={`tab-btn ${currentTab === 'upgrades' ? 'active' : ''}`}
               onClick={() => setActiveTab('upgrades')}
             >
-              {lang === 'en' ? 'Hardware' : '设施升级'} ({state.ownedUpgrades.length}/{UPGRADE_LIST.length})
+              {pickText(UI_TEXT.roomUpgradesTab, lang)}
+            </button>
+            <button
+              id="tab-amenities"
+              type="button"
+              className={`tab-btn ${currentTab === 'amenities' ? 'active' : ''}`}
+              onClick={() => setActiveTab('amenities')}
+            >
+              {pickText(UI_TEXT.amenitiesTab, lang)}
             </button>
             <button
               id="tab-marketing"
@@ -504,7 +624,7 @@ export function AuditPhase({
               className={`tab-btn ${currentTab === 'marketing' ? 'active' : ''}`}
               onClick={() => setActiveTab('marketing')}
             >
-              {lang === 'en' ? 'Marketing' : '招揽会员'} {state.marketingUsedToday ? '✓' : ''}
+              {lang === 'en' ? 'Members' : '会员推广'}{state.marketingUsedToday ? ' ✓' : ''}
             </button>
             {state.isEndless && (
               <button
@@ -560,60 +680,330 @@ export function AuditPhase({
               })}
             </div>
           ) : currentTab === 'upgrades' ? (
-            <div className="shop-grid">
-              {UPGRADE_LIST.map((upg) => {
-                const owned = state.ownedUpgrades.includes(upg.id);
-                const affordable = state.cash >= upg.cost;
+            <div className="room-upgrade-stack">
+              {ROOM_UPGRADE_LIST.map((cfg) => {
+                const prog = getRoomUpgradeProgress(state, cfg.id, totalRooms);
+                const completedPct = Math.min(100, (prog.completed / Math.max(1, totalRooms)) * 100);
+                const wipPct = Math.min(100 - completedPct, (prog.inProgress / Math.max(1, totalRooms)) * 100);
                 return (
-                  <div key={upg.id} className={`shop-tile ${owned ? 'owned' : ''}`}>
-                    <div>
-                      <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {upg.nameI18n ? pickText(upg.nameI18n, lang) : upg.name}
+                  <div key={cfg.id} className="room-upgrade-card">
+                    <div className="card-row-between" style={{ gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                        <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                          {cfg.icon} {pickText(cfg.name, lang)}
+                        </span>
+                        <span className="pill cyan tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                          ¥{cfg.costPerRoom.toLocaleString()}/{lang === 'en' ? 'rm' : '间'}
+                        </span>
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '2px' }}>
-                        {upg.effectSummaryI18n ? pickText(upg.effectSummaryI18n, lang) : upg.effectSummary}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                        <span className={`pill ${cfg.downtimeDays > 0 ? 'amber' : 'lime'} tabular`} style={{ fontSize: '10px', padding: '1px 5px' }}>
+                          {cfg.downtimeDays > 0
+                            ? lang === 'en'
+                              ? `Close ${cfg.downtimeDays}d`
+                              : `停售${cfg.downtimeDays}天`
+                            : lang === 'en'
+                              ? '0d Close'
+                              : '免封房'}
+                        </span>
+                        <span className="pill tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                          {prog.completed}/{totalRooms} {lang === 'en' ? 'rm' : '间'}
+                        </span>
                       </div>
                     </div>
-                    <button
-                      id={`buy-upgrade-${upg.id}`}
-                      type="button"
-                      className="shop-buy-btn"
-                      disabled={owned || !affordable}
-                      onClick={() => onBuyUpgrade(upg.id)}
-                    >
-                      {owned ? (lang === 'en' ? 'Installed ✓' : '已安装 ✓') : `¥${upg.cost.toLocaleString()}`}
-                    </button>
+
+                    <div className="room-progress-track" aria-label={`${pickText(cfg.name, lang)} ${prog.completed}/${totalRooms}`}>
+                      <div className="room-progress-fill" style={{ width: `${completedPct}%` }} />
+                      {wipPct > 0 && <div className="room-progress-wip" style={{ width: `${wipPct}%` }} />}
+                    </div>
+
+                    <div className="card-row-between" style={{ fontSize: '10.5px', color: 'var(--text-secondary)', gap: '6px' }}>
+                      <span>
+                        +¥{cfg.fairPriceBonusPerRoom}/{lang === 'en' ? 'rm' : '间'} {lang === 'en' ? 'fair rate' : '公允价'}
+                        {cfg.vcReductionRatio > 0 ? ` · -${Math.round(cfg.vcReductionRatio * 100)}% VC` : ''}
+                        {cfg.grantsNoiseImmunityAtHalf ? (lang === 'en' ? ' · Quiet ≥50%' : ' · 半数防噪') : ''}
+                      </span>
+                      {prog.inProgress > 0 && (
+                        <span style={{ color: '#b45309', fontWeight: 700 }} className="tabular">
+                          🚧 {lang === 'en' ? `${prog.inProgress} wip (${prog.activeDaysLeft}d)` : `施工 ${prog.inProgress}间 (${prog.activeDaysLeft}d)`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="room-batch-row">
+                      {cfg.batchOptions.map((opt) => {
+                        const batchCount =
+                          opt === 'all' ? prog.remaining : Math.min(opt, prog.remaining);
+                        const batchCost = batchCount * cfg.costPerRoom;
+                        const disabled = batchCount <= 0 || state.cash < batchCost;
+                        return (
+                          <button
+                            key={String(opt)}
+                            id={`room-upgrade-${cfg.id}-${opt}`}
+                            type="button"
+                            className="shop-buy-btn"
+                            disabled={disabled}
+                            onClick={() => onStartRoomUpgradeBatch(cfg.id, opt)}
+                          >
+                            {prog.remaining <= 0
+                              ? lang === 'en'
+                                ? 'Done ✓'
+                                : '已排满 ✓'
+                              : opt === 'all'
+                                ? lang === 'en'
+                                  ? `All (${batchCount}) · ¥${batchCost.toLocaleString()}`
+                                  : `全改 (${batchCount}) · ¥${batchCost.toLocaleString()}`
+                                : lang === 'en'
+                                  ? `+${opt}R · ¥${batchCost.toLocaleString()}`
+                                  : `改${opt}间 · ¥${batchCost.toLocaleString()}`}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}
             </div>
-          ) : currentTab === 'marketing' ? (
-            <div className="shop-grid">
-              {MARKETING_ACTION_LIST.map((act) => {
-                const usedThis = state.marketingUsedToday === act.id;
-                const locked = Boolean(state.marketingUsedToday) || state.cash < act.cost;
-                return (
-                  <div key={act.id} className={`shop-tile ${usedThis ? 'owned' : ''}`}>
-                    <div>
-                      <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                        {act.nameI18n ? pickText(act.nameI18n, lang) : act.name}
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#b45309', marginTop: '2px' }}>
-                        {act.effectSummaryI18n ? pickText(act.effectSummaryI18n, lang) : act.effectSummary}
-                      </div>
-                    </div>
+          ) : currentTab === 'amenities' ? (
+            <div className="amenities-stack">
+              {/* Fitness Gym */}
+              <div className={`amenity-card ${am.hasGym ? 'owned' : ''}`}>
+                <div className="card-row-between" style={{ gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                    🏋️ {lang === 'en' ? 'Fitness Gym' : '酒店健身房'}
+                  </span>
+                  <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                    <span className="pill amber tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                      OpEx ¥{AMENITY_CONFIG.gym.dailyOpex}/{lang === 'en' ? 'd' : '天'}
+                    </span>
+                    <span className="pill lime tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                      {lang === 'en' ? '4★ -¥50k' : '换牌-¥5万'}
+                    </span>
+                  </div>
+                </div>
+                <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                  {lang === 'en'
+                    ? 'Weekday biz demand +15% · Brand floor lowered to 3.8★ · -¥50k off 4-Star Repositioning.'
+                    : '工作日商旅需求 +15% · 口碑红线护盾降至 3.8★ · 抵扣四星换牌 ¥50,000。'}
+                </div>
+                <button
+                  id="build-amenity-gym"
+                  type="button"
+                  className="shop-buy-btn"
+                  disabled={am.hasGym || state.cash < AMENITY_CONFIG.gym.capex}
+                  onClick={() => onBuildAmenity('gym')}
+                >
+                  {am.hasGym
+                    ? lang === 'en'
+                      ? 'Built ✓'
+                      : '已建成营业 ✓'
+                    : lang === 'en'
+                      ? `Build Gym · ¥${AMENITY_CONFIG.gym.capex.toLocaleString()}`
+                      : `建健身房 · ¥${AMENITY_CONFIG.gym.capex.toLocaleString()}`}
+                </button>
+                {am.hasGym && (
+                  <button
+                    id="toggle-gym-pass-btn"
+                    type="button"
+                    className={`amenity-pass-btn ${am.gymPublicPass ? 'active' : ''}`}
+                    onClick={() => onToggleAmenityPublicPass('gym_public_pass')}
+                  >
+                    {pickText(UI_TEXT.publicPassToggle, lang)}：
+                    {am.gymPublicPass
+                      ? lang === 'en'
+                        ? 'ON (+¥450/d · -0.015★/d)'
+                        : '已开启 (+¥450/天 · 口碑 -0.015★/天)'
+                      : lang === 'en'
+                        ? 'OFF (+¥450/d vs crowding)'
+                        : '已关闭 (开启 +¥450/天 · 客诉微增)'}
+                  </button>
+                )}
+              </div>
+
+              {/* Sauna / SPA */}
+              <div className={`amenity-card ${am.hasSpa ? 'owned' : ''}`}>
+                <div className="card-row-between" style={{ gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                    🧖 {lang === 'en' ? 'Sauna / SPA Center' : '桑拿 / SPA 中心'}
+                  </span>
+                  <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                    <span className="pill amber tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                      OpEx ¥{AMENITY_CONFIG.spa.dailyOpex.toLocaleString()}/{lang === 'en' ? 'd' : '天'}
+                    </span>
+                    <span className="pill cyan" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                      {lang === 'en' ? 'Anti-Cyclical' : '反周期二消'}
+                    </span>
+                  </div>
+                </div>
+                <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                  {lang === 'en'
+                    ? 'Direct guest upsell: 22% × ¥160 — surges to 45% conversion on Rain, Storm & Corp Winter!'
+                    : '独立二次消费：常规 22% × ¥160；🌧️ 雨天/台风/商旅寒冬转化暴涨至 45%！'}
+                </div>
+                <button
+                  id="build-amenity-spa"
+                  type="button"
+                  className="shop-buy-btn"
+                  disabled={am.hasSpa || state.cash < AMENITY_CONFIG.spa.capex}
+                  onClick={() => onBuildAmenity('spa')}
+                >
+                  {am.hasSpa
+                    ? lang === 'en'
+                      ? 'Built ✓'
+                      : '已建成营业 ✓'
+                    : lang === 'en'
+                      ? `Build SPA · ¥${AMENITY_CONFIG.spa.capex.toLocaleString()}`
+                      : `建桑拿 SPA · ¥${AMENITY_CONFIG.spa.capex.toLocaleString()}`}
+                </button>
+              </div>
+
+              {/* Swimming Pool */}
+              <div className={`amenity-card ${am.poolTier !== 'none' ? 'owned' : ''}`}>
+                <div className="card-row-between" style={{ gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                    🏊 {lang === 'en'
+                      ? am.poolTier === 'indoor_heated'
+                        ? 'Indoor Heated Pool'
+                        : am.poolTier === 'outdoor'
+                          ? 'Outdoor Pool'
+                          : 'Swimming Pool'
+                      : am.poolTier === 'indoor_heated'
+                        ? '室内恒温泳池'
+                        : am.poolTier === 'outdoor'
+                          ? '露天泳池'
+                          : '泳池配套 (二选一/可升级)'}
+                  </span>
+                  <span className="pill amber tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                    OpEx ¥{(am.poolTier === 'indoor_heated' ? AMENITY_CONFIG.poolIndoor.dailyOpex : AMENITY_CONFIG.poolOutdoor.dailyOpex).toLocaleString()}/{lang === 'en' ? 'd' : '天'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                  {am.poolTier === 'indoor_heated'
+                    ? lang === 'en'
+                      ? 'All-weather +¥170 fair rate, +20% demand & +45% organic member growth (OpEx ¥3,400/d).'
+                      : '全天候生效：公允价 +¥170、需求 +20%、私域自然增长 +45%（日运维 ¥3,400）。'
+                    : lang === 'en'
+                      ? 'Outdoor (¥400k, ¥2.2k/d): +¥110 fair, sunny/wknd +25% (rain +0%) | Heated (¥750k, ¥3.4k/d): all-weather.'
+                      : '露天 ¥40万(运维¥2.2k/天)：+¥110公允价·晴天周末+25%(雨天无加成) | 恒温 ¥75万(运维¥3.4k/天)：全天候。'}
+                </div>
+
+                {am.poolTier === 'none' ? (
+                  <div className="amenity-build-row">
                     <button
-                      id={`run-marketing-${act.id}`}
+                      id="build-amenity-pool-outdoor"
                       type="button"
                       className="shop-buy-btn"
-                      disabled={locked}
-                      onClick={() => onRunMarketing(act.id)}
+                      disabled={state.cash < AMENITY_CONFIG.poolOutdoor.capex}
+                      onClick={() => onBuildAmenity('pool_outdoor')}
                     >
-                      {usedThis ? (lang === 'en' ? 'Active ✓' : '今日已投 ✓') : `¥${act.cost.toLocaleString()}`}
+                      {lang === 'en' ? 'Outdoor · ¥400,000' : '建露天池 · ¥400,000'}
+                    </button>
+                    <button
+                      id="build-amenity-pool-indoor"
+                      type="button"
+                      className="shop-buy-btn"
+                      disabled={state.cash < AMENITY_CONFIG.poolIndoor.capex}
+                      onClick={() => onBuildAmenity('pool_indoor')}
+                    >
+                      {lang === 'en' ? 'Indoor Heated · ¥750,000' : '建恒温池 · ¥750,000'}
                     </button>
                   </div>
-                );
-              })}
+                ) : am.poolTier === 'outdoor' ? (
+                  <button
+                    id="build-amenity-pool-indoor"
+                    type="button"
+                    className="shop-buy-btn"
+                    disabled={state.cash < AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex}
+                    onClick={() => onBuildAmenity('pool_indoor')}
+                  >
+                    {lang === 'en'
+                      ? `Upgrade Indoor Heated · ¥${AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex.toLocaleString()}`
+                      : `补差价升级室内恒温 · ¥${AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex.toLocaleString()}`}
+                  </button>
+                ) : (
+                  <button id="build-amenity-pool-indoor" type="button" className="shop-buy-btn" disabled>
+                    {lang === 'en' ? 'Indoor Heated Built ✓' : '室内恒温泳池已建成 ✓'}
+                  </button>
+                )}
+
+                {am.poolTier !== 'none' && (
+                  <button
+                    id="toggle-pool-pass-btn"
+                    type="button"
+                    className={`amenity-pass-btn ${am.poolPublicPass ? 'active' : ''}`}
+                    onClick={() => onToggleAmenityPublicPass('pool_public_pass')}
+                  >
+                    {pickText(UI_TEXT.publicPassToggle, lang)}：
+                    {am.poolPublicPass
+                      ? lang === 'en'
+                        ? 'ON (+¥1,600/d · -0.015★/d)'
+                        : '已开启 (+¥1,600/天 · 口碑 -0.015★/天)'
+                      : lang === 'en'
+                        ? 'OFF (+¥1,600/d vs crowding)'
+                        : '已关闭 (开启 +¥1,600/天 · 客诉微增)'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : currentTab === 'marketing' ? (
+            <div>
+              <div className="promo-limit-bar tabular">
+                <span>
+                  🎁 {pickText(UI_TEXT.memberPointsLabel, lang)}：
+                  <strong>{state.memberRoomNightsAcc ?? 0}/{MEMBER_SYSTEM_CONFIG.pointsRedemptionThresholdNights}</strong>
+                </span>
+                <span>
+                  {pickText(UI_TEXT.memberPromoQuotaLabel, lang)}：
+                  <strong>{state.memberPromoCountQuarter ?? 0}/{MEMBER_SYSTEM_CONFIG.promoQuarterLimit}</strong>
+                </span>
+                <span>
+                  {pickText(UI_TEXT.memberPromoCooldownLabel, lang)}：
+                  <strong>{state.memberPromoCooldown ?? 0}d</strong>
+                </span>
+                <span className={`pill ${promoMult > 1 ? 'amber' : 'cyan'}`} style={{ fontSize: '10px', padding: '1px 5px' }}>
+                  ×{promoMult.toFixed(1)}
+                </span>
+              </div>
+              <div className="shop-grid">
+                {MARKETING_ACTION_LIST.map((act) => {
+                  const usedThis = state.marketingUsedToday === act.id;
+                  const promo = canRunMemberPromo(state, act.cost);
+                  const btnText = usedThis
+                    ? lang === 'en'
+                      ? 'Active ✓'
+                      : '今日已投 ✓'
+                    : promo.reason === 'cooldown'
+                      ? lang === 'en'
+                        ? `CD ${promo.cooldownLeft}d`
+                        : `冷却 ${promo.cooldownLeft}天`
+                      : promo.reason === 'quarter_limit'
+                        ? lang === 'en'
+                          ? `Cap ${promo.quarterUsed}/${promo.quarterLimit}`
+                          : `本季上限 ${promo.quarterUsed}/${promo.quarterLimit}`
+                        : `¥${promo.cost.toLocaleString()}`;
+                  return (
+                    <div key={act.id} className={`shop-tile ${usedThis ? 'owned' : ''}`}>
+                      <div>
+                        <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                          {act.nameI18n ? pickText(act.nameI18n, lang) : act.name}
+                        </div>
+                        <div style={{ fontSize: '11px', color: '#b45309', marginTop: '2px' }}>
+                          {act.effectSummaryI18n ? pickText(act.effectSummaryI18n, lang) : act.effectSummary}
+                        </div>
+                      </div>
+                      <button
+                        id={`run-marketing-${act.id}`}
+                        type="button"
+                        className="shop-buy-btn"
+                        disabled={!promo.allowed}
+                        onClick={() => onRunMarketing(act.id)}
+                      >
+                        {btnText}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <div className="heavy-assets-grid">
@@ -624,17 +1014,24 @@ export function AuditPhase({
                     <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
                       🌟 {lang === 'en' ? '4-Star Repositioning' : '四星级换牌全面翻新'}
                     </span>
-                    <span className={`pill ${state.hasStarRepositioning ? 'lime' : starDecay > 0 ? 'coral' : 'amber'}`}>
-                      {state.hasStarRepositioning
-                        ? lang === 'en'
-                          ? 'Done'
-                          : '已翻新'
-                        : starDecay > 0
-                          ? `-${Math.round(starDecay * 100)}%`
-                          : lang === 'en'
-                            ? 'Urgent'
-                            : '待升级'}
-                    </span>
+                    <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
+                      {!state.hasStarRepositioning && am.hasGym && (
+                        <span className="pill lime tabular" style={{ fontSize: '9.5px', padding: '1px 5px' }}>
+                          🏋️ -¥50k
+                        </span>
+                      )}
+                      <span className={`pill ${state.hasStarRepositioning ? 'lime' : starDecay > 0 ? 'coral' : 'amber'}`}>
+                        {state.hasStarRepositioning
+                          ? lang === 'en'
+                            ? 'Done'
+                            : '已翻新'
+                          : starDecay > 0
+                            ? `-${Math.round(starDecay * 100)}%`
+                            : lang === 'en'
+                              ? 'Urgent'
+                              : '待升级'}
+                      </span>
+                    </div>
                   </div>
                   <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
                     {lang === 'en'
@@ -646,14 +1043,14 @@ export function AuditPhase({
                   id="buy-star-repositioning-btn"
                   type="button"
                   className="shop-buy-btn"
-                  disabled={state.hasStarRepositioning || state.cash < ENDLESS_V2_BALANCE.starRepositioningCost}
+                  disabled={state.hasStarRepositioning || state.cash < starCost}
                   onClick={onBuyStarRepositioning}
                 >
                   {state.hasStarRepositioning
                     ? lang === 'en'
                       ? 'Completed ✓'
                       : '已换牌 ✓'
-                    : `¥${ENDLESS_V2_BALANCE.starRepositioningCost.toLocaleString()}`}
+                    : `¥${starCost.toLocaleString()}`}
                 </button>
               </div>
 
@@ -667,7 +1064,7 @@ export function AuditPhase({
                     <span className="pill cyan tabular">
                       {state.hasAnnexAcquired
                         ? `${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount}`
-                        : '¥875k'}
+                        : `¥${Math.round((ENDLESS_V2_BALANCE.annexDownPayment + ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentAmount) / 1000)}k`}
                     </span>
                   </div>
                   <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
