@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-taptap/
 release/
 tsconfig.tsbuildinfo
 .DS_Store

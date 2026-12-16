@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const distDir = path.join(rootDir, 'dist');
+const distDir = path.join(rootDir, 'dist-taptap');
 const releaseDir = path.join(rootDir, 'release');
 
 const MAX_ZIP_BYTES = 20 * 1024 * 1024; // 20 MB TapTap H5 recommended ceiling
@@ -20,10 +20,27 @@ const version = String(pkg.version || '0.1.0').trim();
 const indexHtmlPath = path.join(distDir, 'index.html');
 
 if (!fs.existsSync(indexHtmlPath)) {
-  fail('dist/index.html not found. Run "npm run build" first.');
+  fail('dist-taptap/index.html not found. Run "npm run build:taptap" first.');
 }
 
 const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+
+// Audit classic non-module compatibility (prevents file:// and WebView CORS white screen)
+if (/type\s*=\s*["']?module\b/i.test(indexHtml)) {
+  fail('Found type="module" in dist-taptap/index.html. Check vite.taptap.config.ts.');
+}
+if (/\bcrossorigin\b/i.test(indexHtml)) {
+  fail('Found "crossorigin" attribute in dist-taptap/index.html. Check vite.taptap.config.ts.');
+}
+if (/rel\s*=\s*["']?modulepreload\b/i.test(indexHtml)) {
+  fail('Found rel="modulepreload" in dist-taptap/index.html. Check vite.taptap.config.ts.');
+}
+
+const rootDivIdx = indexHtml.search(/<div\b[^>]*\bid=(["'])root\1/i);
+const firstScriptIdx = indexHtml.search(/<script\b[^>]*\bsrc=/i);
+if (rootDivIdx === -1 || firstScriptIdx === -1 || firstScriptIdx < rootDivIdx) {
+  fail('Classic <script src=...> must appear after <div id="root"> in dist-taptap/index.html.');
+}
 
 // Audit all <script src="..."> and <link href="..."> paths to guarantee relative sub-path safety
 const assetMatches = [...indexHtml.matchAll(/<(?:script|link)\b[^>]*\b(?:src|href)="([^"]+)"/gi)];
@@ -33,14 +50,25 @@ for (const match of assetMatches) {
   const ref = match[1].trim();
   if (!ref || ref.startsWith('data:')) continue;
   if (ref.startsWith('/') || /^https?:\/\//i.test(ref)) {
-    fail(`Found non-relative asset reference in dist/index.html: "${ref}". Check vite.config.ts base: './'.`);
+    fail(`Found non-relative asset reference in dist-taptap/index.html: "${ref}". Check vite.taptap.config.ts base: './'.`);
   }
   const normalized = ref.replace(/^\.\//, '');
   const resolved = path.join(distDir, normalized);
   if (!fs.existsSync(resolved)) {
-    fail(`Referenced asset missing from dist/: "${ref}"`);
+    fail(`Referenced asset missing from dist-taptap/: "${ref}"`);
   }
   referencedFiles.push(normalized);
+}
+
+const assetsDir = path.join(distDir, 'assets');
+if (fs.existsSync(assetsDir)) {
+  for (const fn of fs.readdirSync(assetsDir)) {
+    if (!fn.endsWith('.js')) continue;
+    const jsContent = fs.readFileSync(path.join(assetsDir, fn), 'utf8');
+    if (/\bimport\.meta\b/.test(jsContent)) {
+      fail(`Found "import.meta" inside dist-taptap/assets/${fn}. IIFE bundle cannot contain import.meta.`);
+    }
+  }
 }
 
 fs.mkdirSync(releaseDir, { recursive: true });
@@ -50,9 +78,9 @@ if (fs.existsSync(zipPath)) {
   fs.unlinkSync(zipPath);
 }
 
-// Package only H5 root index.html + assets/ (omit mobile.html and source maps)
+// Package only H5 root index.html + assets/ (omit source maps)
 const entriesToPack = ['index.html'];
-if (fs.existsSync(path.join(distDir, 'assets'))) {
+if (fs.existsSync(assetsDir)) {
   entriesToPack.push('assets');
 }
 

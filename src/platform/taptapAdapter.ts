@@ -98,8 +98,8 @@ function getConfiguredLeaderboardId(options?: TapTapAdapterOptions): string {
   if (options?.leaderboardId !== undefined) {
     return options.leaderboardId.trim();
   }
-  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
-  return (env?.VITE_TAPTAP_LEADERBOARD_ID ?? '').trim();
+  const raw = import.meta.env?.VITE_TAPTAP_LEADERBOARD_ID;
+  return typeof raw === 'string' ? raw.trim() : '';
 }
 
 function extractTapErrorCode(err: TapErrorPayload | unknown): number | undefined {
@@ -179,7 +179,7 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
       };
 
       try {
-        loginFn({
+        const maybePromise = loginFn({
           success: (res) => {
             settle({
               loggedIn: Boolean(res?.code),
@@ -193,7 +193,19 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
               errorMessage: err?.errMsg || 'TapTap login failed',
             });
           },
-        });
+        }) as unknown;
+        if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+          (maybePromise as Promise<unknown>).catch((err: unknown) => {
+            const payload = err as TapErrorPayload | undefined;
+            settle({
+              loggedIn: false,
+              errorCode: extractTapErrorCode(payload) ?? payload?.errMsg,
+              errorMessage:
+                payload?.errMsg ||
+                (err instanceof Error ? err.message : 'TapTap login failed'),
+            });
+          });
+        }
       } catch (err) {
         settle({
           loggedIn: false,
@@ -222,10 +234,13 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
         };
 
         try {
-          checkSessionFn({
+          const maybePromise = checkSessionFn({
             success: () => settle(true),
             fail: () => settle(false),
-          });
+          }) as unknown;
+          if (maybePromise && typeof (maybePromise as Promise<unknown>).catch === 'function') {
+            (maybePromise as Promise<unknown>).catch(() => settle(false));
+          }
         } catch {
           settle(false);
         }

@@ -17,6 +17,7 @@
 .game-shell.layout-mobile {
   width: 100%;
   max-width: 100%;
+  min-height: 100vh;
   min-height: 100dvh;
   height: auto;
   max-height: none;
@@ -39,6 +40,7 @@
   .game-shell.layout-mobile.is-report {
     width: 430px;
     max-width: 430px !important;
+    height: min(860px, calc(100vh - 24px)) !important;
     height: min(860px, calc(100dvh - 24px)) !important;
     max-height: 860px !important;
     min-height: 0;
@@ -225,6 +227,7 @@
 
 .layout-mobile .modal-card.quarter-transition-modal {
   padding: 13px 12px;
+  max-height: calc(100vh - 20px);
   max-height: calc(100dvh - 20px);
 }
 
