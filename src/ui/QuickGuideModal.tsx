@@ -43,19 +43,19 @@ export function QuickGuideModal({ personaId, onClose }: QuickGuideModalProps) {
     isTycoon
       ? {
           icon: '🏢',
-          title: lang === 'en' ? '2. Real Estate Veteran: Direct & Group Focus' : '2. 地产老炮指南：前 30 天靠直订与团单',
+          title: lang === 'en' ? '2. Real Estate Veteran: Build App & Direct Pool' : '2. 地产老炮指南：速研会员 App 与团单',
           text:
             lang === 'en'
-              ? 'OTA quota stays locked at 0 for Days 1–30. Invest early in Member growth, Renovations, and off-peak Group blocks!'
-              : '前 30 天禁用 OTA 渠道，靠 +¥30k 启动资金早做装修升级、会员营销与淡季包房团单照样能滚雪球！',
+              ? 'OTA stays locked Days 1–30. Start Lite Member App R&D (¥22k, 2d) right on Day 1 while walk-ins and Group deals carry cash flow!'
+              : '前 30 天禁用 OTA！Day 1 直接花 ¥22,000 启动【基础会员小程序】研发（2 天上线导入粉丝），前两天靠散客和协议团平稳过渡！',
         }
       : {
           icon: '🔁',
-          title: lang === 'en' ? '2. Manage OTA Quota vs. Direct Members' : '2. 淡季全放 OTA，旺季留房给会员',
+          title: lang === 'en' ? '2. Build Loyalty App, Then Funnel Direct' : '2. 研发会员 App，控 OTA 权重留直订',
           text:
             lang === 'en'
-              ? 'Use OTAs early for occupancy, then cap OTA quota on peak nights to funnel demand to 0% fee members.'
-              : '前期靠 OTA 撑入住；养大自有会员池后，旺季主动调低 OTA 配额把房留给免佣直订客人！',
+              ? 'Save ¥22,000 for the Lite Member App first, balance OTA quota (avoid <35% on peak days) and steer peak nights to members!'
+              : '先攒 ¥22,000 研发【基础会员小程序】解锁会员池；旺季别过度砍 OTA 放房以免掉推流权重！',
         },
     {
       icon: '🧾',

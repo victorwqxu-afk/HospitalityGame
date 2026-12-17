@@ -60,17 +60,15 @@ export function HotelStage({
   const audit = state.lastAudit;
   const totalRooms = getTotalRooms(state);
   const renoLv = state.renovationLevel ?? 0;
-  const restLv = state.restaurantLevel ?? 0;
-  const branchCount = state.branchCount ?? 0;
+  const fnbBuilt = Boolean(state.fnbState?.built || (state.restaurantLevel ?? 0) >= 1);
+  const fnbStar = state.fnbState?.chefTier === 'star_chef' || Boolean(state.fnbState?.hasGourmetAward);
+  const branchCount =
+    (state.branches?.length ?? 0) > 0 ? state.branches.length : state.branchCount ?? 0;
 
   const hasVipLounge = state.ownedUpgrades.includes('vip_lounge');
-  const hasMiniapp = state.ownedUpgrades.includes('direct_miniapp');
-  const hasSoundproofing =
-    state.ownedUpgrades.includes('soundproofing') ||
-    (state.upgradedRoomCounts?.heavy_hardfit ?? 0) >= totalRooms / 2;
-  const hasMattress =
-    state.ownedUpgrades.includes('mattress') ||
-    (state.upgradedRoomCounts?.sleep_core ?? 0) > 0;
+  const hasMiniapp = (state.memberAppState?.tier ?? 'none') !== 'none';
+  const hasSoundproofing = (state.upgradedRoomCounts?.heavy_hardfit ?? 0) >= totalRooms / 2;
+  const hasMattress = (state.upgradedRoomCounts?.sleep_core ?? 0) > 0;
   const hasLaundry = state.ownedUpgrades.includes('smart_laundry');
   const hasCoffee = state.ownedUpgrades.includes('lobby_coffee');
   const amenities = state.amenities;
@@ -407,9 +405,9 @@ export function HotelStage({
             <div className="lobby-doors">REVPAR</div>
 
             <div style={{ minWidth: '72px', textAlign: 'right' }}>
-              {restLv >= 1 ? (
+              {fnbBuilt ? (
                 <span className="restaurant-wing">
-                  🍽️ {lang === 'en' ? `Bistro ${restLv}` : restLv >= 2 ? '主厨餐厅' : '西餐厅'}
+                  🍽️ {lang === 'en' ? (fnbStar ? 'Fine Dining' : 'Bistro') : fnbStar ? '主厨餐厅' : '西餐厅'}
                 </span>
               ) : null}
             </div>

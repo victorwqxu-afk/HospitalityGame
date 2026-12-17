@@ -1,4 +1,8 @@
-import { ENDLESS_V2_BALANCE } from './endlessV2';
+import {
+  getScaledStarRepositioningBaseCost,
+  getScenarioScale,
+  roundToHundred,
+} from './endlessV2';
 import type { DaySchedule, GameEvent, GameState } from '../engine/types';
 
 export type PoolTier = 'none' | 'outdoor' | 'indoor_heated';
@@ -25,8 +29,9 @@ export const DEFAULT_AMENITIES: AmenitiesState = {
 
 export const AMENITY_CONFIG = {
   gym: {
-    capex: 120000,
-    dailyOpex: 350,
+    capex: 45000,
+    dailyOpex: 150,
+    fairPriceBonus: 15,
     weekdayDemandBonus: 0.15,
     ratingFloorProtection: 0.2,
     starDiscount: 50000,
@@ -34,38 +39,50 @@ export const AMENITY_CONFIG = {
     publicPassRatingDelta: -0.015,
   },
   spa: {
-    capex: 280000,
-    dailyOpex: 1200,
-    normalConversion: 0.22,
-    counterCyclicalConversion: 0.45,
-    spendPerGuest: 160,
+    capex: 95000,
+    dailyOpex: 650,
+    normalConversion: 0.25,
+    counterCyclicalConversion: 0.50,
+    spendPerGuest: 220,
   },
   poolOutdoor: {
-    capex: 400000,
-    dailyOpex: 2200,
-    fairPriceBonus: 110,
+    capex: 160000,
+    dailyOpex: 950,
+    fairPriceBonus: 100,
     sunnyWeekendDemandBonus: 0.25,
     memberConvMult: 1.3,
-    publicPassRevenue: 1600,
+    publicPassRevenue: 1200,
     publicPassRatingDelta: -0.015,
   },
   poolIndoor: {
-    capex: 750000,
-    upgradeFromOutdoorCapex: 400000,
-    dailyOpex: 3400,
-    fairPriceBonus: 170,
+    capex: 320000,
+    upgradeFromOutdoorCapex: 180000,
+    dailyOpex: 1600,
+    fairPriceBonus: 160,
     allWeatherDemandBonus: 0.2,
     memberConvMult: 1.45,
-    publicPassRevenue: 1600,
+    publicPassRevenue: 1400,
     publicPassRatingDelta: -0.015,
   },
 } as const;
 
 export function getStarRepositioningEffectiveCost(
-  state: Pick<GameState, 'amenities'>,
+  state: Pick<GameState, 'amenities'> & Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
 ): number {
-  const discount = state.amenities?.hasGym ? AMENITY_CONFIG.gym.starDiscount : 0;
-  return Math.max(0, ENDLESS_V2_BALANCE.starRepositioningCost - discount);
+  const baseCost = getScaledStarRepositioningBaseCost(state);
+  const scale = getScenarioScale(state);
+  const discount = state.amenities?.hasGym
+    ? roundToHundred(AMENITY_CONFIG.gym.starDiscount * scale)
+    : 0;
+  return Math.max(0, baseCost - discount);
+}
+
+export function getAmenityFairPriceBonus(amenities?: AmenitiesState): number {
+  if (!amenities) return 0;
+  let bonus = amenities.hasGym ? AMENITY_CONFIG.gym.fairPriceBonus : 0;
+  if (amenities.poolTier === 'indoor_heated') bonus += AMENITY_CONFIG.poolIndoor.fairPriceBonus;
+  else if (amenities.poolTier === 'outdoor') bonus += AMENITY_CONFIG.poolOutdoor.fairPriceBonus;
+  return bonus;
 }
 
 export function getAmenityAssetValue(amenities?: AmenitiesState): number {
@@ -105,12 +122,7 @@ export function getAmenityDailyEffects(
   if (am.poolTier === 'outdoor') dailyOpex += AMENITY_CONFIG.poolOutdoor.dailyOpex;
   else if (am.poolTier === 'indoor_heated') dailyOpex += AMENITY_CONFIG.poolIndoor.dailyOpex;
 
-  const fairPriceBonus =
-    am.poolTier === 'indoor_heated'
-      ? AMENITY_CONFIG.poolIndoor.fairPriceBonus
-      : am.poolTier === 'outdoor'
-        ? AMENITY_CONFIG.poolOutdoor.fairPriceBonus
-        : 0;
+  const fairPriceBonus = getAmenityFairPriceBonus(am);
 
   let demandDelta = 0;
   if (am.hasGym && !daySchedule.isWeekend) {
@@ -156,7 +168,11 @@ export function getAmenityDailyEffects(
     publicPassBadReviewMult += 0.12;
   }
   if (am.poolTier !== 'none' && am.poolPublicPass) {
-    publicPassRevenue += AMENITY_CONFIG.poolOutdoor.publicPassRevenue;
+    const poolRev =
+      am.poolTier === 'indoor_heated'
+        ? AMENITY_CONFIG.poolIndoor.publicPassRevenue
+        : AMENITY_CONFIG.poolOutdoor.publicPassRevenue;
+    publicPassRevenue += poolRev;
     publicPassRatingDelta += AMENITY_CONFIG.poolOutdoor.publicPassRatingDelta;
     publicPassBadReviewMult += 0.15;
   }

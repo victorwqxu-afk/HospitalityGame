@@ -35,8 +35,8 @@ export const ENDLESS_TITLES: Record<EndlessTitleId, EndlessTitleConfig> = {
     isDoubleEdged: false,
     name: { zh: '高杠杆赌徒', en: 'Leverage Virtuoso' },
     condition: {
-      zh: '背负 ≥¥400,000 副楼按揭并还清全部 5 期',
-      en: 'Carry ≥¥400k annex mortgage & repay all 5 installments',
+      zh: '背负 ≥¥400,000 副楼按揭并还清全部 6 期',
+      en: 'Carry ≥¥400k annex mortgage & repay all 6 installments',
     },
     proTag: {
       zh: '后续过桥借款利息减半',
@@ -111,6 +111,20 @@ export const ENDLESS_TITLES: Record<EndlessTitleId, EndlessTitleConfig> = {
       en: 'Slightly higher compliance audit frequency',
     },
   },
+  big_tech_rival: {
+    id: 'big_tech_rival',
+    icon: '📱',
+    isDoubleEdged: false,
+    name: { zh: '互联网大厂平替', en: 'Big Tech Rival' },
+    condition: {
+      zh: '拥有自研独立 App、会员池 ≥500 且连续 7 天零 OTA 成交',
+      en: 'Own V2 App, ≥500 members & 7 straight days with 0 OTA sales',
+    },
+    proTag: {
+      zh: '会员 App IT 运维费 -30% · 会员需求 +10%',
+      en: '-30% App IT OpEx · +10% member demand',
+    },
+  },
 };
 
 export const ENDLESS_TITLE_LIST: EndlessTitleConfig[] = [
@@ -120,6 +134,7 @@ export const ENDLESS_TITLE_LIST: EndlessTitleConfig[] = [
   ENDLESS_TITLES.ota_terminator,
   ENDLESS_TITLES.tightrope_tycoon,
   ENDLESS_TITLES.black_swan_defuser,
+  ENDLESS_TITLES.big_tech_rival,
 ];
 
 export function hasEndlessTitle(
@@ -140,6 +155,7 @@ export interface EndlessTitleModifiers {
   prCrisisCostMultiplier: number;
   staffMoraleSensitive: boolean;
   extraBoardTrustCap: number;
+  memberAppItOpexMultiplier: number;
 }
 
 export function getEndlessTitleModifiers(
@@ -149,11 +165,12 @@ export function getEndlessTitleModifiers(
   const otaTerminated = titles.includes('ota_terminator');
   const tightrope = titles.includes('tightrope_tycoon');
   const blackSwan = titles.includes('black_swan_defuser');
+  const bigTech = titles.includes('big_tech_rival');
 
   return {
     fairPriceMultiplier:
       (titles.includes('billion_valuation') ? 1.05 : 1) * (otaTerminated ? 1.12 : 1),
-    memberDemandMultiplier: otaTerminated ? 1.12 : 1,
+    memberDemandMultiplier: (otaTerminated ? 1.12 : 1) * (bigTech ? 1.1 : 1),
     crmCostMultiplier: otaTerminated ? 1.3 : 1,
     otaTerminated,
     bridgeLoanInterestMultiplier: titles.includes('high_leverage_gambler') ? 0.5 : 1,
@@ -162,6 +179,7 @@ export function getEndlessTitleModifiers(
     prCrisisCostMultiplier: tightrope ? 0.85 : 1,
     staffMoraleSensitive: tightrope,
     extraBoardTrustCap: titles.includes('iron_gop_master') ? 1 : 0,
+    memberAppItOpexMultiplier: bigTech ? 0.7 : 1,
   };
 }
 
@@ -179,23 +197,29 @@ export function evaluateEndlessTitlesUnlock(
     | 'consecutiveTightropeDays'
     | 'crisesSurvivedCount'
     | 'activeEndlessTitles'
-  >,
-  audit?: Pick<DailyAuditResult, 'memberSold' | 'roomsSold' | 'endingCash' | 'revPAR'>,
+  > &
+    Partial<Pick<GameState, 'memberPool' | 'memberAppState' | 'consecutiveZeroOtaDays'>>,
+  audit?: Pick<DailyAuditResult, 'memberSold' | 'roomsSold' | 'otaSold' | 'endingCash' | 'revPAR'>,
 ): {
   newlyUnlocked: EndlessTitleId[];
   nextActiveTitles: EndlessTitleId[];
   nextConsecutiveHighMemberShareDays: number;
   nextConsecutiveTightropeDays: number;
+  nextConsecutiveZeroOtaDays: number;
 } {
   let nextHighMemDays = state.consecutiveHighMemberShareDays ?? 0;
   let nextTightropeDays = state.consecutiveTightropeDays ?? 0;
+  let nextZeroOtaDays = state.consecutiveZeroOtaDays ?? 0;
 
-  if (audit && state.isEndless) {
-    const memberShare = audit.roomsSold > 0 ? audit.memberSold / audit.roomsSold : 0;
-    nextHighMemDays = memberShare > 0.85 ? nextHighMemDays + 1 : 0;
+  if (audit) {
+    if (state.isEndless) {
+      const memberShare = audit.roomsSold > 0 ? audit.memberSold / audit.roomsSold : 0;
+      nextHighMemDays = memberShare > 0.85 ? nextHighMemDays + 1 : 0;
 
-    nextTightropeDays =
-      audit.endingCash < 30000 && audit.revPAR > 400 ? nextTightropeDays + 1 : 0;
+      nextTightropeDays =
+        audit.endingCash < 30000 && audit.revPAR > 400 ? nextTightropeDays + 1 : 0;
+    }
+    nextZeroOtaDays = audit.otaSold === 0 ? nextZeroOtaDays + 1 : 0;
   }
 
   const active = new Set<EndlessTitleId>(state.activeEndlessTitles ?? []);
@@ -222,11 +246,20 @@ export function evaluateEndlessTitlesUnlock(
   tryUnlock('ota_terminator', Boolean(state.isEndless && nextHighMemDays >= 10));
   tryUnlock('tightrope_tycoon', Boolean(state.isEndless && nextTightropeDays >= 5));
   tryUnlock('black_swan_defuser', Boolean(state.isEndless && (state.crisesSurvivedCount ?? 0) >= 5));
+  tryUnlock(
+    'big_tech_rival',
+    Boolean(
+      state.memberAppState?.tier === 'v2_native' &&
+        (state.memberPool ?? 0) >= 500 &&
+        nextZeroOtaDays >= 7,
+    ),
+  );
 
   return {
     newlyUnlocked,
     nextActiveTitles: Array.from(active),
     nextConsecutiveHighMemberShareDays: nextHighMemDays,
     nextConsecutiveTightropeDays: nextTightropeDays,
+    nextConsecutiveZeroOtaDays: nextZeroOtaDays,
   };
 }

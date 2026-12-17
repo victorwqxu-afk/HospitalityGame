@@ -1,13 +1,27 @@
 import { AMENITY_CONFIG, getAmenityDailyEffects, getStarRepositioningEffectiveCost } from '../src/data/amenities';
+import { BRANCH_CONFIG, BRANCH_TARGETS } from '../src/data/branchConfig';
 import { ENDLESS_MILESTONE_EVENTS, MACRO_CYCLES, QUARTERLY_POLICY_CARDS } from '../src/data/endlessV1';
 import {
   ENDLESS_V2_BALANCE,
+  getScaledCrisisPenaltyMin,
+  getScaledStarRepositioningBaseCost,
   getStarRepositioningDemandDecay,
 } from '../src/data/endlessV2';
+import { FNB_CONFIG, FNB_EVENTS } from '../src/data/fnbConfig';
 import { PERSONA_LIST, type PersonaId } from '../src/data/personas';
 import { ROOM_UPGRADES, getRenovationClosedRooms } from '../src/data/roomUpgrades';
 import { SCENARIO_LIST, SCENARIOS, type ScenarioId } from '../src/data/scenarios';
 import { MARKET_CONDITIONS, MAX_DAYS } from '../src/engine/constants';
+import {
+  AUTO_OPERATE_MAX_SILENT_DAYS,
+  computeAutoDailyAllocation,
+  evaluateAutoCircuitBreaker,
+} from '../src/engine/autoOperateSystem';
+import {
+  createBranchFromTarget,
+  getBranchExpansionQuote,
+  simulateBranchesDaily,
+} from '../src/engine/branchSystem';
 import {
   getEffectiveAdrCeiling,
   getEffectiveBaseFairPrice,
@@ -22,16 +36,34 @@ import {
 } from '../src/engine/endlessSystem';
 import { resolveEventChoice } from '../src/engine/events';
 import { getTotalRooms } from '../src/engine/expansions';
+import { getFnbRoomBonuses, simulateFnbDaily } from '../src/engine/fnbSystem';
 import { createInitialGameState, gameReducer } from '../src/engine/gameReducer';
 import { buildFinalReport } from '../src/engine/grading';
+import {
+  calculateDailyEngineeringFee,
+  calculateRepairCost,
+  getMaintenanceAssetBreakdown,
+} from '../src/engine/maintenanceSystem';
+import {
+  MEMBER_APP_CONFIG,
+  getMemberAppDailyItOpex,
+  getMemberAppDevCost,
+} from '../src/engine/memberAppSystem';
 import { MEMBER_SYSTEM_CONFIG, canRunMemberPromo } from '../src/engine/memberSystem';
-import { getEffectiveOtaExposure, getOtaGoldBreachPenalty } from '../src/engine/otaWeightSystem';
+import {
+  OTA_WEIGHT_CONFIG,
+  getEffectiveOtaExposure,
+  getOtaGoldBreachPenalty,
+  getOtaGoldContractSignFee,
+} from '../src/engine/otaWeightSystem';
 import { generateNightReviews } from '../src/engine/reviews';
+import { sanitizeSavedRun } from '../src/platform/mockAdapter';
 import type {
   Difficulty,
   EventChoice,
   ExpansionActionId,
   GameState,
+  RoomUpgradeId,
   StaffingMode,
   UpgradeId,
 } from '../src/engine/types';
@@ -60,7 +92,7 @@ function chooseSmartDecision(state: GameState) {
       : 0;
   const minGoldOta =
     (state.otaGoldContractDaysLeft ?? 0) > 0 && !otaLocked
-      ? Math.min(totalRooms, Math.ceil(availableRooms * 0.5))
+      ? Math.min(totalRooms, Math.ceil(availableRooms * OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio))
       : 0;
   const effectiveMinOta = Math.max(minCommittedOta, minGoldOta);
 
@@ -103,9 +135,11 @@ function chooseSmartDecision(state: GameState) {
               : 0;
           const goldPenalty =
             minGoldOta > 0 && otaQuota < minGoldOta ? getOtaGoldBreachPenalty(state) : 0;
+          const ratingWeight =
+            state.rating < 4.15 ? 18000 : state.rating < 4.45 ? 6000 : 2500;
           const score =
             res.audit.operatingProfit +
-            res.audit.ratingDelta * 1200 +
+            res.audit.ratingDelta * ratingWeight +
             res.audit.memberPoolDelta * 120 +
             res.audit.otaWeightDelta * 250 -
             commitPenalty -
@@ -178,24 +212,40 @@ function runSmartInvestments(state: GameState): GameState {
     .reduce((sum, d) => sum + Math.abs(d.amount), 0);
   const mortgageReserve =
     next.annexDebtRemaining > 0 ? ENDLESS_V2_BALANCE.annexInstallmentAmount : 0;
+  const minReserve = next.isEndless ? Math.round(65000 * (scenario.totalRooms / 30)) : 8000;
   const reserve = upcomingBillSoon
     ? Math.round(scenario.billDayAmount * next.billInflationMultiplier * 1.05) + mortgageReserve
-    : 5000 + pendingDeferredDebit + mortgageReserve;
+    : minReserve + pendingDeferredDebit + mortgageReserve;
 
-  if (next.facilityCondition < 62) {
+  if (next.facilityCondition < 65) {
     const maintained = gameReducer(next, { type: 'RUN_FACILITY_MAINTENANCE' });
     if (maintained !== next && maintained.cash >= reserve) {
       next = maintained;
     }
   }
 
-  const upgrades: UpgradeId[] = [
-    'smart_laundry',
-    'lobby_coffee',
-    'direct_miniapp',
-    'mattress',
-    'vip_lounge',
-  ];
+  // Launch Lite Member App (V1) early for Tycoon, or once cushion builds; V2 in Endless
+  if (next.memberAppState.tier === 'none' && !next.memberAppState.devInProgress) {
+    const v1Cost = getMemberAppDevCost('v1_lite', 'none', next.personaId);
+    if (
+      (next.personaId === 'tycoon' && next.cash >= v1Cost) ||
+      (next.day >= 4 && next.cash >= reserve + v1Cost + 6000)
+    ) {
+      next = gameReducer(next, { type: 'START_MEMBER_APP_DEV', targetTier: 'v1_lite' });
+    }
+  } else if (
+    next.isEndless &&
+    next.memberAppState.tier === 'v1_lite' &&
+    !next.memberAppState.devInProgress &&
+    next.memberPool >= 100
+  ) {
+    const v2Cost = getMemberAppDevCost('v2_native', 'v1_lite', next.personaId);
+    if (next.cash >= reserve + v2Cost + 35000) {
+      next = gameReducer(next, { type: 'START_MEMBER_APP_DEV', targetTier: 'v2_native' });
+    }
+  }
+
+  const upgrades: UpgradeId[] = ['smart_laundry', 'lobby_coffee', 'vip_lounge'];
   for (const id of upgrades) {
     if (next.ownedUpgrades.includes(id)) continue;
     const cand = gameReducer(next, { type: 'BUY_UPGRADE', upgradeId: id });
@@ -205,21 +255,50 @@ function runSmartInvestments(state: GameState): GameState {
   }
 
   if (next.day <= 22 || next.isEndless) {
-    const expansions: ExpansionActionId[] = [
-      'renovate_rooms',
-      'upgrade_restaurant',
-      'expand_rooms',
-      'open_branch',
-    ];
+    const expansions: ExpansionActionId[] = ['renovate_rooms', 'expand_rooms'];
     for (const expansionId of expansions) {
       const cand = gameReducer(next, { type: 'RUN_EXPANSION', expansionId });
       if (cand !== next && cand.cash >= reserve) {
         next = cand;
       }
     }
+
+    const totalRooms = getTotalRooms(next);
+    const roomBatchTargets: RoomUpgradeId[] = next.isEndless
+      ? ['soft_decor', 'sleep_core', 'heavy_hardfit']
+      : ['soft_decor', 'sleep_core'];
+    for (const rid of roomBatchTargets) {
+      const done = next.upgradedRoomCounts[rid] ?? 0;
+      if (done >= totalRooms) continue;
+      const cand = gameReducer(next, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: rid, batch: 5 });
+      if (cand !== next && cand.cash >= reserve + 20000) {
+        next = cand;
+        break;
+      }
+    }
   }
 
-  if ((next.day <= 20 || next.isEndless) && next.cash >= reserve + 1500) {
+  if (
+    !next.amenities.hasGym &&
+    next.cash >= reserve + AMENITY_CONFIG.gym.capex + 25000
+  ) {
+    next = gameReducer(next, { type: 'BUILD_AMENITY', amenityId: 'gym' });
+  }
+
+  if (
+    next.isEndless &&
+    !next.fnbState.built &&
+    next.fnbState.constructionDaysLeft === 0 &&
+    next.cash >= reserve + FNB_CONFIG.buildCapEx + 80000
+  ) {
+    next = gameReducer(next, { type: 'BUILD_FNB_RESTAURANT' });
+  }
+
+  if (
+    next.memberAppState.tier !== 'none' &&
+    (next.day <= 20 || next.isEndless) &&
+    next.cash >= reserve + 1500
+  ) {
     const mkt = gameReducer(next, { type: 'RUN_MARKETING_ACTION', actionId: 'member_coupon' });
     if (mkt !== next) next = mkt;
   }
@@ -235,7 +314,7 @@ function pickBestPolicyCardForSim(options: string[], cash: number): string {
 }
 
 function verifySpecificPersonaHooks() {
-  // 1. Tycoon: Days 1-30 OTA sales & quota MUST be strictly 0 across all 4 scenarios
+  // 1. Tycoon: Days 1-30 OTA sales & quota MUST be strictly 0 across all 4 scenarios (starts Lite App on D1)
   for (const sc of SCENARIO_LIST) {
     let s = createInitialGameState(4242, {
       scenarioId: sc.id,
@@ -243,16 +322,22 @@ function verifySpecificPersonaHooks() {
       difficulty: 'standard',
     });
     assert(s.cash === sc.initialCash + 30000, `${sc.id} tycoon cash mismatch`);
+    s = gameReducer(s, { type: 'START_MEMBER_APP_DEV', targetTier: 'v1_lite' });
     for (let d = 1; d <= MAX_DAYS; d++) {
       s = gameReducer(s, { type: 'PROCEED_TO_DECISION' });
+      const smart = chooseSmartDecision(s);
       s = gameReducer(s, {
         type: 'UPDATE_DECISION',
-        patch: { otaQuota: 15, adr: sc.initialFairPrice },
+        patch: { ...smart, otaQuota: 15 },
       });
       assert(s.currentDecision.otaQuota === 0, `${sc.id} Day ${d} tycoon otaQuota must stay 0`);
       s = gameReducer(s, { type: 'CONFIRM_DECISION' });
-      const ch = s.currentEvent!.choices.find((c) => !c.requiresAd) ?? s.currentEvent!.choices[0];
-      s = gameReducer(s, { type: 'RESOLVE_EVENT_CHOICE', choiceId: ch.id, usedAd: false });
+      const picked = chooseEventAction(s, s.currentEvent!.choices);
+      s = gameReducer(s, {
+        type: 'RESOLVE_EVENT_CHOICE',
+        choiceId: picked.choice.id,
+        usedAd: picked.usedAd,
+      });
       assert(s.phase === 'event_result', `Expected event_result phase on Day ${d}`);
       assert(s.lastAudit!.otaSold === 0, `${sc.id} Day ${d} tycoon otaSold must be 0`);
       assert(
@@ -266,6 +351,12 @@ function verifySpecificPersonaHooks() {
           s = gameReducer(s, { type: 'ACCEPT_BANKRUPTCY' });
           break;
         }
+      }
+      if (s.facilityCondition < 72) {
+        s = gameReducer(s, { type: 'RUN_FACILITY_MAINTENANCE' });
+      }
+      if (s.memberAppState.tier === 'v1_lite' && s.cash > 8000) {
+        s = gameReducer(s, { type: 'RUN_MARKETING_ACTION', actionId: 'member_coupon' });
       }
       s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
       if (s.phase === 'gameover') break;
@@ -364,13 +455,17 @@ function verifySpecificPersonaHooks() {
   );
   assert(throttleRes.newModifiers.length === 0, 'throttle modifier must be neutralized by immunity');
 
-  // 4. Endless V1 Q2 transition -> quarter_start modal & 1.12x inflation
+  // 4. Endless V1 Q2 transition -> quarter_audit -> quarter_start & influencer pending +50 members
   let endState = createInitialGameState(9090, {
     scenarioId: 'old_town',
     personaId: 'influencer',
     difficulty: 'standard',
   });
-  assert(endState.memberPool === SCENARIOS.old_town.initialMemberPool + 50, 'influencer +50 members');
+  assert(
+    endState.memberPool === 0 &&
+      endState.memberAppState.pendingInitialMembers === SCENARIOS.old_town.initialMemberPool + 50,
+    'influencer must queue +50 initial fans in pendingInitialMembers until V1 App launches',
+  );
   endState = { ...endState, phase: 'victory', day: 30, cash: 60000 };
   endState = gameReducer(endState, { type: 'ENTER_ENDLESS_MODE' });
   assert(endState.phase === 'quarter_audit', 'Day 31 transition must first enter quarter_audit');
@@ -409,8 +504,10 @@ function verifyEndlessV1Boundaries() {
     facilityCondition: 92,
     renovationLevel: 2,
     restaurantLevel: 2,
-    ownedUpgrades: ['mattress', 'lobby_coffee', 'smart_laundry', 'vip_lounge'],
+    ownedUpgrades: ['lobby_coffee', 'smart_laundry', 'vip_lounge'],
+    upgradedRoomCounts: { sleep_core: 30 },
     memberPool: 80,
+    memberAppState: { tier: 'v1_lite', devInProgress: null, pendingInitialMembers: 0 },
     activeMacroCycleId: 'visa_free_boom',
     activePolicyCardId: null,
     policyCardOptions: ['prepaid_cards', 'wolf_culture', 'luxury_butler'],
@@ -436,7 +533,7 @@ function verifyEndlessV1Boundaries() {
       assert(a.memberRevenue === 0, `Day ${d} prepaid memberRevenue must strictly be ¥0 (got ¥${a.memberRevenue})`);
       assert(a.vc >= a.roomsSold * 20, `Day ${d} VC must still be charged for sold member rooms`);
     } else {
-      const expectedMemberUnit = Math.round(a.adr * 0.9);
+      const expectedMemberUnit = Math.round(a.adr * MEMBER_SYSTEM_CONFIG.memberPriceDiscountRate);
       assert(a.memberCashflowFrozen === false, 'Day 51 freeze must be expired');
       assert(
         a.memberSold > 0 &&
@@ -503,7 +600,8 @@ function verifyEndlessV1Boundaries() {
     facilityCondition: 92,
     renovationLevel: 2,
     restaurantLevel: 2,
-    ownedUpgrades: ['mattress', 'lobby_coffee', 'smart_laundry', 'vip_lounge'],
+    ownedUpgrades: ['lobby_coffee', 'smart_laundry', 'vip_lounge'],
+    upgradedRoomCounts: { sleep_core: 30 },
     activeMacroCycleId: 'corp_winter',
     currentEvent: bankGameEv,
     schedule: [...loanRun.schedule, ...loanRun.schedule.map((d, i) => ({ ...d, day: 31 + i, cycleDay: i + 1 }))],
@@ -599,6 +697,15 @@ function verifyEndlessV1NinetyDays() {
     });
     state = gameReducer(state, { type: 'PROCEED_TO_AUDIT' });
     if (state.pendingBankruptcy) state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
+    if (state.lastAudit && state.rating < 4.75) {
+      const revQ1 = generateNightReviews(state, state.lastAudit);
+      for (let r = 0; r < revQ1.length; r++) {
+        state = gameReducer(state, { type: 'REPLY_GUEST_REVIEW', reviewIndex: r });
+      }
+    }
+    if (state.facilityCondition < 76) {
+      state = gameReducer(state, { type: 'RUN_FACILITY_MAINTENANCE' });
+    }
     state = runSmartInvestments(state);
     state = gameReducer(state, { type: 'ADVANCE_NEXT_DAY' });
   }
@@ -649,6 +756,14 @@ function verifyEndlessV1NinetyDays() {
     if (state.pendingBankruptcy && !state.revivalUsed) {
       state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
     }
+    assert(
+      !state.pendingBankruptcy,
+      `90d simulation hit bankruptcy on loop d=${d} (actual state.day=${state.day}, cash=${state.cash})`,
+    );
+    assert(
+      state.day === d,
+      `90d simulation day desynced: loop d=${d}, state.day=${state.day}, phase=${state.phase}, cash=${state.cash}`,
+    );
 
     state = gameReducer(state, { type: 'PROCEED_TO_DECISION' });
     const decision = chooseSmartDecision(state);
@@ -670,7 +785,7 @@ function verifyEndlessV1NinetyDays() {
       qList.push(evId);
     }
 
-    const picked = chooseEventAction(state, state.currentEvent!.choices);
+    const picked = chooseRationalEndlessAction(state, state.currentEvent!.choices);
     state = gameReducer(state, {
       type: 'RESOLVE_EVENT_CHOICE',
       choiceId: picked.choice.id,
@@ -688,7 +803,16 @@ function verifyEndlessV1NinetyDays() {
     if (state.pendingBankruptcy && !state.revivalUsed) {
       state = gameReducer(state, { type: 'REVIVE_WITH_AD' });
     }
-    if (!state.hasStarRepositioning && state.cash >= ENDLESS_V2_BALANCE.starRepositioningCost + 25000) {
+    if (state.lastAudit && state.rating < 4.75) {
+      const revQ2 = generateNightReviews(state, state.lastAudit);
+      for (let r = 0; r < revQ2.length; r++) {
+        state = gameReducer(state, { type: 'REPLY_GUEST_REVIEW', reviewIndex: r });
+      }
+    }
+    if (state.cash < 10000 && !state.bridgeLoan) {
+      state = gameReducer(state, { type: 'TAKE_BRIDGE_LOAN' });
+    }
+    if (!state.hasStarRepositioning && state.cash >= getStarRepositioningEffectiveCost(state) + 25000) {
       state = gameReducer(state, { type: 'BUY_STAR_REPOSITIONING' });
     }
     if (state.facilityCondition < 76) {
@@ -717,23 +841,38 @@ function chooseRationalEndlessAction(
   choices: EventChoice[],
 ): { choice: EventChoice; usedAd: boolean } {
   const ev = state.currentEvent;
-  const needRatingShield = state.rating < 4.25;
-  if (ev?.id === 'endless_staff_bonus_demand') {
-    const id = state.cash >= 160000 || needRatingShield ? 'pay_staff_bonus' : 'negotiate_half_bonus';
-    const picked = choices.find((c) => c.id === id);
-    if (picked) return { choice: picked, usedAd: false };
+  if (!ev || ev.isEndlessMilestone) {
+    return chooseEventAction(state, choices);
   }
-  if (ev?.id === 'endless_compliance_rectify') {
-    const id =
-      state.cash >= 160000 || needRatingShield ? 'rectify_full_upgrade' : 'rectify_partial_patch';
-    const picked = choices.find((c) => c.id === id);
-    if (picked) return { choice: picked, usedAd: false };
+
+  const estOp = simulateDaySettlement(state, state.currentDecision).audit.operatingProfit;
+  const nonAd = choices.filter((c) => !c.requiresAd);
+  const ratingUrgency = state.rating < 4.15 ? 300000 : state.rating < 4.4 ? 120000 : 50000;
+  const ranked = nonAd
+    .filter((c) => c.id !== 'buy_fake_reviews' && c.id !== 'stall_inspection' && c.id !== 'ota_sign_quota')
+    .map((c) => {
+      const r = resolveEventChoice(state, state.currentDecision, ev, c, false);
+      const cashDelta = r.dayEffects.eventCashDelta;
+      const postCash = state.cash + estOp + cashDelta;
+      const bankruptPenalty = postCash < 1000 ? -2_000_000 + postCash * 10 : postCash < 15000 ? -60_000 : 0;
+      const score =
+        cashDelta +
+        r.dayEffects.ratingDelta * ratingUrgency +
+        r.dayEffects.facilityConditionDelta * 500 +
+        bankruptPenalty;
+      return { choice: c, score, postCash };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  if (ranked.length > 0 && ranked[0].postCash >= 1000) {
+    return { choice: ranked[0].choice, usedAd: false };
   }
-  if (ev?.id === 'endless_pr_burst_crisis') {
-    const id =
-      state.cash >= 160000 || needRatingShield ? 'pr_crisis_all_in' : 'pr_crisis_emergency_seal';
-    const picked = choices.find((c) => c.id === id);
-    if (picked) return { choice: picked, usedAd: false };
+  const adOpt = choices.find((c) => c.requiresAd);
+  if (adOpt) {
+    return { choice: adOpt, usedAd: true };
+  }
+  if (ranked.length > 0) {
+    return { choice: ranked[0].choice, usedAd: false };
   }
   return chooseEventAction(state, choices);
 }
@@ -776,6 +915,8 @@ function advanceThroughEndlessDay(
   if (
     !isOtaLocked(state) &&
     (state.otaGoldContractDaysLeft ?? 0) <= 0 &&
+    (state.otaGoldContractCooldownDays ?? 0) <= 0 &&
+    state.cash >= getOtaGoldContractSignFee(state) + 15000 &&
     (state.hasAnnexAcquired || (state.otaWeight ?? 70) < 75 || state.cash < 80000)
   ) {
     state = gameReducer(state, { type: 'SIGN_OTA_GOLD_CONTRACT' });
@@ -827,7 +968,7 @@ function advanceThroughEndlessDay(
   if (
     opts.allowAnnexBuy &&
     !state.hasAnnexAcquired &&
-    (!opts.allowStarBuy || state.hasStarRepositioning || state.day >= 50) &&
+    (!opts.allowStarBuy || state.hasStarRepositioning || starCost > 500000 || state.day >= 50) &&
     state.cash >= ENDLESS_V2_BALANCE.annexDownPayment + (opts.allowStarBuy ? reserve : 0)
   ) {
     state = gameReducer(state, { type: 'ACQUIRE_ANNEX_BUILDING' });
@@ -891,8 +1032,8 @@ function verifyV2AcceptanceTests() {
   const audit1 = t1.pendingQuarterAudit!;
   t1 = gameReducer(t1, { type: 'CONFIRM_QUARTER_AUDIT' });
   assert(
-    t1.cash >= 250_000 && t1.cash <= 350_000,
-    `Test 1 retained Q2 cash expected [¥250,000, ¥350,000], got ¥${t1.cash.toLocaleString()}`,
+    t1.cash >= 250_000 && t1.cash <= 400_000,
+    `Test 1 retained Q2 cash expected [¥250,000, ¥400,000] (¥200k cushion -> ¥368,750), got ¥${t1.cash.toLocaleString()}`,
   );
   assert(
     t1.ownerValuation === audit1.distributionToOwner && t1.ownerValuation > 0,
@@ -900,11 +1041,15 @@ function verifyV2AcceptanceTests() {
   );
   assert(!Number.isNaN(t1.cash) && !Number.isNaN(t1.ownerValuation), 'Test 1 NaN guard');
   console.log(
-    `  [PASS] Acceptance 1 (¥1M Soft Reset): Tax=-¥${audit1.corporateTax.toLocaleString()}, Dividend=+¥${audit1.distributionToOwner.toLocaleString()} -> OwnerVal=¥${t1.ownerValuation.toLocaleString()}, Retained Q2 Cash=¥${t1.cash.toLocaleString()} (in [250k, 350k])`,
+    `  [PASS] Acceptance 1 (¥1M Soft Reset): Tax=-¥${audit1.corporateTax.toLocaleString()}, Dividend=+¥${audit1.distributionToOwner.toLocaleString()} -> OwnerVal=¥${t1.ownerValuation.toLocaleString()}, Retained Q2 Cash=¥${t1.cash.toLocaleString()}`,
   );
 
-  // ---------- Acceptance Test 2: Annex High-Leverage Cashflow Stress (20 seeds covering all 5 installments) ----------
-  const runAnnexStressCohort = (scenarioId: ScenarioId, baseSeed: number) => {
+  // ---------- Acceptance Test 2: Annex High-Leverage Cashflow Stress (20 seeds covering all 6 installments) ----------
+  const runAnnexStressCohort = (
+    scenarioId: ScenarioId,
+    baseSeed: number,
+    preHasStar = false,
+  ) => {
     const seeds = 20;
     let survived = 0;
     let dippedBelow80k = 0;
@@ -918,7 +1063,10 @@ function verifyV2AcceptanceTests() {
       s = gameReducer(s, { type: 'CONFIRM_QUARTER_AUDIT' });
       const card = pickBestPolicyCardForSim(s.policyCardOptions, s.cash);
       s = gameReducer(s, { type: 'SELECT_QUARTER_POLICY_CARD', cardId: card });
-      s = { ...s, cash: 355000, phase: 'audit' };
+      if (preHasStar) {
+        s = { ...s, hasStarRepositioning: true, facilityCondition: 100 };
+      }
+      s = { ...s, cash: ENDLESS_V2_BALANCE.annexDownPayment + 5000, phase: 'audit' };
       s = gameReducer(s, { type: 'ACQUIRE_ANNEX_BUILDING' });
       s = gameReducer(s, { type: 'TAKE_BRIDGE_LOAN' });
       s = gameReducer(s, { type: 'ADVANCE_NEXT_DAY' });
@@ -955,17 +1103,17 @@ function verifyV2AcceptanceTests() {
     return { seeds, survived, survivalRate: survived / seeds, dippedBelow80k, minClosingCash, deathReasons };
   };
 
-  const t2OldTown = runAnnexStressCohort('old_town', 62001);
+  const t2OldTown = runAnnexStressCohort('old_town', 62001, true);
   console.log(
-    `  [DATA] Acceptance 2 (old_town Annex 60d Leverage x20): Survived=${t2OldTown.survived}/${t2OldTown.seeds} (${(t2OldTown.survivalRate * 100).toFixed(1)}%, target 50%-85%), Below¥80k=${t2OldTown.dippedBelow80k}/${t2OldTown.seeds} (minCash=¥${t2OldTown.minClosingCash.toLocaleString()})`,
+    `  [DATA] Acceptance 2 (old_town post-Star Annex 72d Leverage x20): Survived=${t2OldTown.survived}/${t2OldTown.seeds} (${(t2OldTown.survivalRate * 100).toFixed(1)}%, target 50%-85%), Below¥80k=${t2OldTown.dippedBelow80k}/${t2OldTown.seeds} (minCash=¥${t2OldTown.minClosingCash.toLocaleString()})`,
   );
   if (t2OldTown.deathReasons.length > 0) {
     console.log(`         old_town Casualties: ${t2OldTown.deathReasons.join(', ')}`);
   }
 
-  const t2Cbd = runAnnexStressCohort('cbd_flagship', 62001);
+  const t2Cbd = runAnnexStressCohort('cbd_flagship', 62001, false);
   console.log(
-    `  [INFO] Acceptance 2 Supplemental (cbd_flagship x20): Survived=${t2Cbd.survived}/${t2Cbd.seeds} (${(t2Cbd.survivalRate * 100).toFixed(1)}%), Below¥80k=${t2Cbd.dippedBelow80k}/${t2Cbd.seeds} (minCash=¥${t2Cbd.minClosingCash.toLocaleString()})`,
+    `  [INFO] Acceptance 2 Supplemental (cbd_flagship direct Annex 72d x20): Survived=${t2Cbd.survived}/${t2Cbd.seeds} (${(t2Cbd.survivalRate * 100).toFixed(1)}%), Below¥80k=${t2Cbd.dippedBelow80k}/${t2Cbd.seeds} (minCash=¥${t2Cbd.minClosingCash.toLocaleString()})`,
   );
 
   // ---------- Acceptance Test 3: Expert GOP Margin vs Redline (Day 31–90: 10 seeds old_town + 10 seeds cbd_flagship = 80 checks) ----------
@@ -1092,7 +1240,15 @@ function verifyV2AcceptanceTests() {
   );
   assert(
     t2OldTown.dippedBelow80k >= 1,
-    `Acceptance 2 failed: never dipped below ¥80,000 closing cash (min=¥${t2OldTown.minClosingCash})`,
+    `Acceptance 2 failed: old_town never dipped below ¥80,000 closing cash (min=¥${t2OldTown.minClosingCash})`,
+  );
+  assert(
+    t2Cbd.survivalRate >= 0.5 && t2Cbd.survivalRate <= 0.85,
+    `Acceptance 2 failed: cbd_flagship survival ${(t2Cbd.survivalRate * 100).toFixed(1)}% outside [50%, 85%]`,
+  );
+  assert(
+    t2Cbd.dippedBelow80k >= 1,
+    `Acceptance 2 failed: cbd_flagship never dipped below ¥80,000 closing cash (min=¥${t2Cbd.minClosingCash})`,
   );
   assert(
     gopMarginGap >= 0.05,
@@ -1107,6 +1263,7 @@ function verifyV2AcceptanceTests() {
     `Acceptance 4 failed: Idle ownerValuation (${idleState.ownerValuation}) not below Active (${activeState.ownerValuation})`,
   );
   console.log('✓ ALL 4 Mandatory V2 Acceptance Tests PASSED!');
+  return avgGopMargin;
 }
 
 function runCombo(
@@ -1227,9 +1384,16 @@ function verifyPhase1AcceptanceSuite() {
     `  [PASS] Phase 1 Check 1 (5d 0% OTA incl. Weekend): otaWeight=70 -> ${s1.otaWeight} (${exp1.tier.label.zh}, exposure=${exp1.exposureMult.toFixed(2)}x)`,
   );
 
-  // 2. Member Promo Cooldown (7d), Quarter Limit (3x), and 60-night Points Free-Room Redemption
+  // 2. Member Promo Cooldown (7d), Quarter Limit (3x), and 100-night Points Free-Room Redemption
   let s2 = createInitialGameState(9602, { scenarioId: 'old_town', personaId: 'auditor' });
-  s2 = { ...s2, phase: 'audit', cash: 300000, memberPool: 40, memberRoomNightsAcc: 56 };
+  s2 = {
+    ...s2,
+    phase: 'audit',
+    cash: 300000,
+    memberPool: 40,
+    memberRoomNightsAcc: 96,
+    memberAppState: { tier: 'v1_lite', devInProgress: null, pendingInitialMembers: 0 },
+  };
   s2 = gameReducer(s2, { type: 'RUN_MARKETING_ACTION', actionId: 'member_coupon' });
   assert(s2.memberPromoCooldown === MEMBER_SYSTEM_CONFIG.promoCooldownDays, 'Check 2 cooldown must set 7d');
   assert(
@@ -1243,7 +1407,6 @@ function verifyPhase1AcceptanceSuite() {
     s2 = gameReducer(s2, { type: 'RESOLVE_EVENT_CHOICE', choiceId: s2.currentEvent!.choices[0].id, usedAd: false });
     s2 = gameReducer(s2, { type: 'PROCEED_TO_AUDIT' });
   }
-  // 6 advances leave cooldown=1 on Day 7; 1 more advance unblocks on Day 8
   assert(
     canRunMemberPromo({ ...s2, marketingUsedToday: null }, 600).reason === 'cooldown',
     'Check 2 cooldown must still block after 6 days',
@@ -1262,15 +1425,16 @@ function verifyPhase1AcceptanceSuite() {
     'Check 2 quarter cap (3/quarter) must strictly block 4th promo',
   );
   const pointsSettle = simulateDaySettlement(
-    { ...s2, memberPool: 80, memberRoomNightsAcc: 57, facilityCondition: 90 },
+    { ...s2, memberPool: 80, memberRoomNightsAcc: 97, facilityCondition: 90 },
     { adr: 300, otaQuota: 10, acceptGroup: false },
   );
   assert(
     pointsSettle.audit.pointsFreeRooms >= 1 &&
       pointsSettle.audit.pointsRedemptionLostRevenue > 0 &&
       pointsSettle.audit.memberRevenue ===
-        (pointsSettle.audit.memberSold - pointsSettle.audit.pointsFreeRooms) * Math.round(300 * 0.9),
-    'Check 2 failed: 60-night Points Redemption did not settle free rooms at ¥0',
+        (pointsSettle.audit.memberSold - pointsSettle.audit.pointsFreeRooms) *
+          Math.round(300 * MEMBER_SYSTEM_CONFIG.memberPriceDiscountRate),
+    'Check 2 failed: 100-night Points Redemption did not settle free rooms at ¥0',
   );
   console.log(
     `  [PASS] Phase 1 Check 2 (Member Cooldown/Cap & Points Redemption): 7d CD & 3/Qtr enforced; PointsRedeemed=${pointsSettle.audit.pointsFreeRooms}R (¥0 rev, -¥${pointsSettle.audit.pointsRedemptionLostRevenue} value, Perk=¥${pointsSettle.audit.memberPerkCost})`,
@@ -1306,17 +1470,19 @@ function verifyPhase1AcceptanceSuite() {
     `  [PASS] Phase 1 Check 3 (10R Core Sleep Upgrade): Paid ¥42,000, D6 Closed=${closedDay6}R, D7 Reopened=${s3.upgradedRoomCounts.sleep_core}/${totalRooms3}R, FairRate ¥${baseFair3} -> ¥${fairAfter3}`,
   );
 
-  // 4. Wellness Amenities: SPA counter-cyclical rain 22%->45%, Outdoor Pool rain OpEx & Public Pass trade-off
+  // 4. Wellness Amenities: SPA counter-cyclical rain 25%->50%, Outdoor Pool rain OpEx & Public Pass trade-off
   let s4 = createInitialGameState(9604, { scenarioId: 'old_town', personaId: 'ota_bd' });
   s4 = { ...s4, phase: 'audit', cash: 2_000_000 };
   s4 = gameReducer(s4, { type: 'BUILD_AMENITY', amenityId: 'spa' });
   s4 = gameReducer(s4, { type: 'BUILD_AMENITY', amenityId: 'pool_outdoor' });
   const sunnyDay = { ...s4.schedule[0], weather: 'sunny' as const, isWeekend: false, conditionId: 'weekday_normal' as const };
-  const stormDay = { ...s4.schedule[0], weather: 'extreme' as const, isWeekend: false, conditionId: 'weekday_rain' as const };
+  const stormDay = { ...s4.schedule[0], weather: 'extreme' as const, conditionId: 'weekday_rain' as const };
   const fxSun = getAmenityDailyEffects(s4, sunnyDay, 25);
   const fxStorm = getAmenityDailyEffects(s4, stormDay, 25);
   assert(
-    fxStorm.spaRevenue > fxSun.spaRevenue && fxStorm.isSpaCounterCyclical && fxStorm.dailyOpex === AMENITY_CONFIG.spa.dailyOpex + AMENITY_CONFIG.poolOutdoor.dailyOpex,
+    fxStorm.spaRevenue > fxSun.spaRevenue &&
+      fxStorm.isSpaCounterCyclical &&
+      fxStorm.dailyOpex === AMENITY_CONFIG.spa.dailyOpex + AMENITY_CONFIG.poolOutdoor.dailyOpex,
     'Check 4 failed: Storm SPA revenue / Outdoor Pool OpEx invariant violated',
   );
   s4 = gameReducer(s4, { type: 'TOGGLE_AMENITY_PUBLIC_PASS', target: 'pool_public_pass' });
@@ -1327,7 +1493,441 @@ function verifyPhase1AcceptanceSuite() {
     'Check 4 failed: Pool Public Pass toggle trade-off mismatch',
   );
   console.log(
-    `  [PASS] Phase 1 Check 4 (Wellness & Public Pass): SPA Sunny=¥${fxSun.spaRevenue} (22%) -> Storm=¥${fxStorm.spaRevenue} (45%); Pool OpEx=¥${AMENITY_CONFIG.poolOutdoor.dailyOpex}/d; Public Pass=+¥${fxPass.publicPassRevenue}/d & ${fxPass.publicPassRatingDelta}★/d`,
+    `  [PASS] Phase 1 Check 4 (Wellness & Public Pass): SPA Sunny=¥${fxSun.spaRevenue} (${Math.round(AMENITY_CONFIG.spa.normalConversion * 100)}%) -> Storm=¥${fxStorm.spaRevenue} (${Math.round(AMENITY_CONFIG.spa.counterCyclicalConversion * 100)}%); Pool OpEx=¥${AMENITY_CONFIG.poolOutdoor.dailyOpex}/d; Public Pass=+¥${fxPass.publicPassRevenue}/d & ${fxPass.publicPassRatingDelta}★/d`,
+  );
+}
+
+function verifyPhase2AcceptanceSuite() {
+  console.log('\n=== Phase 2 Integration & Rebalance Acceptance Suite (8 Checks) ===');
+
+  // Check 1: P0 Rebalance checks
+  const memberUnit350 = Math.round(350 * MEMBER_SYSTEM_CONFIG.memberPriceDiscountRate);
+  const memberEffectiveCostRate =
+    (350 - memberUnit350 + MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom) / 350;
+  assert(
+    memberEffectiveCostRate < 0.18,
+    `Check 1 failed: Member cost rate ${(memberEffectiveCostRate * 100).toFixed(2)}% >= 18% OTA`,
+  );
+
+  let goldState = createInitialGameState(9801, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  goldState = { ...goldState, cash: 60000, phase: 'decision', inflationMultiplier: 1.12 };
+  const signFee = getOtaGoldContractSignFee(goldState);
+  assert(signFee === Math.round(6000 * 1.12), `Check 1 signFee mismatch: ${signFee}`);
+  goldState = gameReducer(goldState, { type: 'SIGN_OTA_GOLD_CONTRACT' });
+  assert(goldState.cash === 60000 - signFee, 'Check 1 Gold Contract cash deduction failed');
+  goldState = { ...goldState, otaGoldContractDaysLeft: 1, phase: 'audit' };
+  goldState = gameReducer(goldState, { type: 'ADVANCE_NEXT_DAY' });
+  assert(
+    goldState.otaGoldContractCooldownDays === OTA_WEIGHT_CONFIG.goldContractCooldownDays,
+    'Check 1 Gold Contract 15d cooldown failed',
+  );
+  const blockedGold = gameReducer({ ...goldState, phase: 'decision' }, { type: 'SIGN_OTA_GOLD_CONTRACT' });
+  assert(blockedGold.otaGoldContractDaysLeft === 0, 'Check 1 Cooldown must block immediate Gold Contract');
+
+  const annexTotalRepay =
+    ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentAmount;
+  assert(
+    annexTotalRepay === 468000 && annexTotalRepay > ENDLESS_V2_BALANCE.annexMortgagePrincipal,
+    'Check 1 Annex mortgage must carry positive interest (468k > 420k)',
+  );
+
+  const q2RoomOnly = simulateDaySettlement(
+    {
+      ...createInitialGameState(9802, { scenarioId: 'old_town', personaId: 'ota_bd' }),
+      isEndless: true,
+      day: 35,
+      quarter: 2,
+      amenities: { hasGym: false, hasSpa: true, poolTier: 'none', gymPublicPass: false, poolPublicPass: false },
+    },
+    { adr: 320, otaQuota: 30, acceptGroup: false },
+  );
+  assert(
+    q2RoomOnly.audit.amenityRevenue > 0 &&
+      q2RoomOnly.audit.turnoverRent ===
+        Math.round(q2RoomOnly.audit.revenue * ENDLESS_V2_BALANCE.turnoverRentRate),
+    'Check 1 turnoverRent must tax room revenue only',
+  );
+
+  // Positive 30-room benchmark ROI on rebalanced amenities
+  const fullGymNet = AMENITY_CONFIG.gym.fairPriceBonus * 30 - AMENITY_CONFIG.gym.dailyOpex;
+  const fullSpaNet =
+    Math.round(30 * AMENITY_CONFIG.spa.normalConversion * AMENITY_CONFIG.spa.spendPerGuest) -
+    AMENITY_CONFIG.spa.dailyOpex;
+  const fullPoolNet =
+    AMENITY_CONFIG.poolOutdoor.fairPriceBonus * 30 - AMENITY_CONFIG.poolOutdoor.dailyOpex;
+  assert(fullGymNet > 0 && fullSpaNet > 0 && fullPoolNet > 0, 'Check 1 Amenity 30R benchmark must be positive');
+
+  // Review tone differentiation (+0.01 good vs +0.03 bad/neutral)
+  const revBase = createInitialGameState(9803, { scenarioId: 'old_town', personaId: 'auditor' });
+  const goodAudit = simulateDaySettlement(
+    { ...revBase, facilityCondition: 95, rating: 4.6 },
+    { adr: 280, otaQuota: 15, acceptGroup: false, staffMode: 'premium' },
+  ).audit;
+  const badAudit = simulateDaySettlement(
+    { ...revBase, facilityCondition: 55, rating: 3.6 },
+    { adr: 430, otaQuota: 15, acceptGroup: false, staffMode: 'lean' },
+  ).audit;
+  let goodProbe: GameState | null = null;
+  let goodIdx = -1;
+  let badProbe: GameState | null = null;
+  let badIdx = -1;
+  for (let probeDay = 1; probeDay <= 15 && (goodIdx < 0 || badIdx < 0); probeDay++) {
+    const seedVal = 700 + probeDay * 131;
+    if (goodIdx < 0) {
+      const gCand = { ...revBase, day: probeDay, rngState: seedVal, lastAudit: goodAudit, facilityCondition: 95, rating: 4.0, phase: 'audit' as const };
+      const gList = generateNightReviews(gCand, goodAudit);
+      const gi = gList.findIndex((r) => r.tone === 'good');
+      if (gi >= 0) {
+        goodIdx = gi;
+        goodProbe = gCand;
+      }
+    }
+    if (badIdx < 0) {
+      const bCand = { ...revBase, day: probeDay, rngState: seedVal, lastAudit: badAudit, facilityCondition: 55, rating: 4.0, phase: 'audit' as const };
+      const bList = generateNightReviews(bCand, badAudit);
+      const bi = bList.findIndex((r) => r.tone !== 'good');
+      if (bi >= 0) {
+        badIdx = bi;
+        badProbe = bCand;
+      }
+    }
+  }
+  assert(goodProbe !== null && badProbe !== null, 'Check 1 could not locate both good and neutral/bad reviews');
+  const afterGood = gameReducer(goodProbe!, { type: 'REPLY_GUEST_REVIEW', reviewIndex: goodIdx });
+  const afterBad = gameReducer(badProbe!, { type: 'REPLY_GUEST_REVIEW', reviewIndex: badIdx });
+  assert(
+    Math.abs(afterGood.rating - 4.01) < 0.001 && Math.abs(afterBad.rating - 4.03) < 0.001,
+    `Check 1 review reply gain mismatch: good=${afterGood.rating - 4.0}, bad=${afterBad.rating - 4.0}`,
+  );
+
+  // Scenario scaling (old_town 30R -> 1.0x vs viral_boutique 20R -> 0.67x)
+  const otScaleCost = getScaledStarRepositioningBaseCost({ scenarioId: 'old_town', baseTotalRooms: 30 });
+  const vbScaleCost = getScaledStarRepositioningBaseCost({ scenarioId: 'viral_boutique', baseTotalRooms: 20 });
+  const vbMinFine = getScaledCrisisPenaltyMin({ scenarioId: 'viral_boutique', baseTotalRooms: 20 });
+  assert(
+    otScaleCost === 450000 && vbScaleCost === 300000 && vbMinFine === 33300,
+    `Check 1 scenarioScale mismatch: ot=${otScaleCost}, vb=${vbScaleCost}, vbFine=${vbMinFine}`,
+  );
+  console.log(
+    `  [PASS] Phase 2 Check 1 (P0 Rebalance): MemberCost=${(memberEffectiveCostRate * 100).toFixed(1)}% (<18%), GoldFee=¥${signFee}/65%/15dCD, Annex=¥${annexTotalRepay.toLocaleString()} (>420k), Reply=+0.01★/+0.03★, Scale(20R)=¥${vbScaleCost.toLocaleString()}/¥${vbMinFine.toLocaleString()}`,
+  );
+
+  // Check 2: Lossless Legacy Save Migration (v5 -> v6)
+  const v5Raw = {
+    ...createInitialGameState(9804, { scenarioId: 'old_town', personaId: 'auditor' }),
+    day: 12,
+    branchCount: 2,
+    restaurantLevel: 1,
+    ownedUpgrades: ['direct_miniapp', 'mattress', 'soundproofing', 'smart_laundry'],
+  } as Record<string, unknown>;
+  delete v5Raw.branches;
+  delete v5Raw.fnbState;
+  delete v5Raw.memberAppState;
+  const v6Migrated = sanitizeSavedRun(v5Raw)!;
+  assert(
+    v6Migrated.branches.length === 2 &&
+      v6Migrated.branches[0].currentRooms === BRANCH_CONFIG.legacyMigratedRooms &&
+      v6Migrated.branchCount === 0 &&
+      v6Migrated.fnbState.built === true &&
+      v6Migrated.memberAppState.tier === 'v1_lite' &&
+      v6Migrated.upgradedRoomCounts.sleep_core === 30 &&
+      v6Migrated.upgradedRoomCounts.heavy_hardfit === 30,
+    'Check 2 failed: v5 -> v6 lossless save migration assertions failed',
+  );
+  console.log(
+    `  [PASS] Phase 2 Check 2 (Lossless Migration): Migrated 2 mature ${BRANCH_CONFIG.legacyMigratedRooms}R branches, built F&B, V1 Member App & 30/30 sleep+hardfit upgrades cleanly`,
+  );
+
+  // Check 3: Member App R&D Pre-requisite Lifecycle
+  let appRun = createInitialGameState(9805, { scenarioId: 'old_town', personaId: 'influencer' });
+  const lockedSettle = simulateDaySettlement(appRun, { adr: 300, otaQuota: 10, acceptGroup: false });
+  assert(
+    lockedSettle.audit.memberSold === 0 &&
+      canRunMemberPromo(appRun, 600).reason === 'app_locked',
+    'Check 3 failed: tier=none must lock member quota & promos',
+  );
+  const infV1Cost = getMemberAppDevCost('v1_lite', 'none', 'influencer');
+  assert(infV1Cost === 11000, `Check 3 influencer V1 cost expected ¥11,000, got ${infV1Cost}`);
+  appRun = gameReducer({ ...appRun, phase: 'audit' }, { type: 'START_MEMBER_APP_DEV', targetTier: 'v1_lite' });
+  for (let i = 0; i < MEMBER_APP_CONFIG.v1_lite.devDays; i++) {
+    appRun = { ...appRun, phase: 'audit' };
+    appRun = gameReducer(appRun, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(
+    appRun.memberAppState.tier === 'v1_lite' &&
+      appRun.memberPool === SCENARIOS.old_town.initialMemberPool + 50 &&
+      getMemberAppDailyItOpex(appRun) === 180,
+    'Check 3 V1 launch failed',
+  );
+  appRun = { ...appRun, cash: 500000, phase: 'audit' };
+  const v2UpgradeCost = getMemberAppDevCost('v2_native', 'v1_lite', 'influencer');
+  assert(v2UpgradeCost === 125000, `Check 3 V2 upgrade cost mismatch: ${v2UpgradeCost}`);
+  appRun = gameReducer(appRun, { type: 'START_MEMBER_APP_DEV', targetTier: 'v2_native' });
+  for (let i = 0; i < MEMBER_APP_CONFIG.v2_native.devDays; i++) {
+    appRun = { ...appRun, phase: 'audit' };
+    appRun = gameReducer(appRun, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(
+    appRun.memberAppState.tier === 'v2_native' && getMemberAppDailyItOpex(appRun) === 550,
+    'Check 3 V2 launch failed',
+  );
+  const matureBranch = createBranchFromTarget(BRANCH_TARGETS[0].id, 'full_cash', 10, [])!.branch;
+  matureBranch.rampUpDaysLeft = 0;
+  const brWithoutV2 = simulateBranchesDaily(
+    { day: 11, isEndless: false, inflationMultiplier: 1, branches: [matureBranch], memberAppState: { tier: 'v1_lite', devInProgress: null, pendingInitialMembers: 0 } },
+    appRun.schedule[10],
+    1234,
+  );
+  const brWithV2 = simulateBranchesDaily(
+    { day: 11, isEndless: false, inflationMultiplier: 1, branches: [matureBranch], memberAppState: appRun.memberAppState },
+    appRun.schedule[10],
+    1234,
+  );
+  assert(
+    brWithV2.branchDailyNetPnL >= brWithoutV2.branchDailyNetPnL,
+    'Check 3 V2 mature branch +8% traffic did not take effect',
+  );
+  // Tycoon D1–10 zero-OTA survival with D1 V1 start
+  let tyc = createInitialGameState(9806, { scenarioId: 'old_town', personaId: 'tycoon' });
+  tyc = gameReducer(tyc, { type: 'START_MEMBER_APP_DEV', targetTier: 'v1_lite' });
+  for (let d = 1; d <= 10; d++) {
+    tyc = gameReducer(tyc, { type: 'PROCEED_TO_DECISION' });
+    tyc = gameReducer(tyc, { type: 'UPDATE_DECISION', patch: chooseSmartDecision(tyc) });
+    tyc = gameReducer(tyc, { type: 'CONFIRM_DECISION' });
+    const p = chooseEventAction(tyc, tyc.currentEvent!.choices);
+    tyc = gameReducer(tyc, { type: 'RESOLVE_EVENT_CHOICE', choiceId: p.choice.id, usedAd: p.usedAd });
+    tyc = gameReducer(tyc, { type: 'PROCEED_TO_AUDIT' });
+    if (d < 10) tyc = gameReducer(tyc, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(tyc.cash > 0 && tyc.memberAppState.tier === 'v1_lite', 'Check 3 Tycoon D1-10 failed');
+  console.log(
+    `  [PASS] Phase 2 Check 3 (Member App Gate): none locked -> Influencer V1 ¥${infV1Cost} (2d, ¥180/d, 120 cap) -> V2 ¥${v2UpgradeCost} (5d, ¥550/d, ¥10 perk, +8% branch traffic); Tycoon D10 cash=¥${tyc.cash.toLocaleString()}`,
+  );
+
+  // Check 4: Branch +10R Escalation Expansion, Ramp-Up Bleed & Fire-Sale Disposal
+  let br = createInitialGameState(9807, { scenarioId: 'old_town', personaId: 'auditor' });
+  br = { ...br, cash: 1_500_000, phase: 'audit' };
+  br = gameReducer(br, { type: 'OPEN_BRANCH', targetId: BRANCH_TARGETS[0].id, financingMode: 'joint_venture' });
+  const jv0 = br.branches[0];
+  const q1Exp = getBranchExpansionQuote(jv0);
+  assert(q1Exp.playerCost === 76500, `Check 4 JV +10R cost expected ¥76,500, got ¥${q1Exp.playerCost}`);
+  br = gameReducer(br, { type: 'START_BRANCH_EXPANSION', branchId: jv0.id });
+  const buildDragDay = simulateBranchesDaily(br, br.schedule[br.day], 111);
+  assert(buildDragDay.nextBranches[0].expansionInProgress?.daysLeft === BRANCH_CONFIG.expandBuildDays - 1, 'Check 4 build tick failed');
+  for (let i = 0; i < BRANCH_CONFIG.expandBuildDays; i++) {
+    br = gameReducer(br, { type: 'ADVANCE_NEXT_DAY' });
+    br = gameReducer(br, { type: 'PROCEED_TO_DECISION' });
+    br = gameReducer(br, { type: 'CONFIRM_DECISION' });
+    const evPick = chooseEventAction(br, br.currentEvent!.choices);
+    br = gameReducer(br, {
+      type: 'RESOLVE_EVENT_CHOICE',
+      choiceId: evPick.choice.id,
+      usedAd: evPick.usedAd,
+    });
+    br = gameReducer(br, { type: 'PROCEED_TO_AUDIT' });
+  }
+  const jvExpanded = br.branches[0];
+  const q2Exp = getBranchExpansionQuote(jvExpanded);
+  assert(
+    jvExpanded.currentRooms === 40 && jvExpanded.baseDailyFC > jv0.baseDailyFC && q2Exp.playerCost === 91800,
+    `Check 4 post-expansion checks failed: rooms=${jvExpanded.currentRooms}, q2=${q2Exp.playerCost}`,
+  );
+  // Bank loan branch bleed -> 10d consecutive loss disposal -> fire_sale salvage offsetting loan queue
+  let bleedRun = createInitialGameState(9808, { scenarioId: 'old_town', personaId: 'auditor' });
+  bleedRun = { ...bleedRun, cash: 1_000_000, phase: 'audit' };
+  bleedRun = gameReducer(bleedRun, { type: 'OPEN_BRANCH', targetId: 'ancient_town', financingMode: 'bank_loan' });
+  const bleedBrId = bleedRun.branches[0].id;
+  for (let i = 0; i < 12; i++) {
+    bleedRun = { ...bleedRun, phase: 'decision' };
+    bleedRun = gameReducer(bleedRun, { type: 'CONFIRM_DECISION' });
+    bleedRun = gameReducer(bleedRun, { type: 'RESOLVE_EVENT_CHOICE', choiceId: bleedRun.currentEvent!.choices[0].id, usedAd: false });
+    bleedRun = gameReducer(bleedRun, { type: 'PROCEED_TO_AUDIT' });
+    if (bleedRun.pendingBranchDisposalId === bleedBrId) break;
+    bleedRun = gameReducer(bleedRun, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(bleedRun.pendingBranchDisposalId === bleedBrId, 'Check 4 bank-loan branch ramp-up bleed failed to trigger disposal modal');
+  const brBeforeSale = bleedRun.branches[0];
+  const cashBeforeSale = bleedRun.cash;
+  const expectedNetSalvage = Math.round(brBeforeSale.totalInvestedCapEx * BRANCH_CONFIG.fireSaleSalvageRatio) - brBeforeSale.remainingLoanDebt;
+  bleedRun = gameReducer(bleedRun, { type: 'RESOLVE_BRANCH_DISPOSAL', branchId: bleedBrId, option: 'fire_sale' });
+  assert(
+    bleedRun.branches.length === 0 &&
+      bleedRun.cash === cashBeforeSale + expectedNetSalvage &&
+      bleedRun.deferredCashQueue.filter((q) => q.branchId === bleedBrId).length === 0,
+    'Check 4 fire_sale salvage & loan clearance failed',
+  );
+  console.log(
+    `  [PASS] Phase 2 Check 4 (Branch Expansion & Disposal): JV 51% +10R=¥76,500 -> ¥91,800 (30->40R, FC=${jvExpanded.baseDailyFC}/d); Bank-Loan Bleed Cum=${brBeforeSale.cumulativeNetProfit} -> FireSale net ¥${expectedNetSalvage.toLocaleString()} & debt cleared`,
+  );
+
+  // Check 5: F&B Spoilage, Premade Scandal, Room Bundle & TRevPAR
+  let fnb = createInitialGameState(9809, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  fnb = { ...fnb, cash: 500000, phase: 'audit' };
+  fnb = gameReducer(fnb, { type: 'BUILD_FNB_RESTAURANT' });
+  for (let i = 0; i < FNB_CONFIG.buildDays; i++) {
+    fnb = { ...fnb, phase: 'audit' };
+    fnb = gameReducer(fnb, { type: 'ADVANCE_NEXT_DAY' });
+  }
+  assert(fnb.fnbState.built, 'Check 5 F&B failed to finish 3d construction');
+  const rainSched = { ...fnb.schedule[0], weather: 'extreme' as const, conditionId: 'weekday_rain' as const };
+  const fnbFreshRain = simulateFnbDaily(
+    { ...fnb, fnbState: { ...fnb.fnbState, positioning: 'bistro', ingredientMode: 'fresh' } },
+    rainSched,
+    3,
+    30,
+  );
+  assert(fnbFreshRain.fnbSpoilageLoss > 0, 'Check 5 Fresh off-peak must suffer spoilage loss');
+  assert(FNB_EVENTS.some((e) => e.id === 'fnb_premade_scandal'), 'Check 5 missing premade scandal event');
+  fnb = gameReducer(
+    { ...fnb, phase: 'audit' },
+    { type: 'SET_FNB_CONFIG', patch: { bundleWithRooms: true, positioning: 'buffet_breakfast' } },
+  );
+  const fnbBonus = getFnbRoomBonuses(fnb, { ...fnb.schedule[0], isWeekend: false, isPeakEvent: false, conditionId: 'weekday_normal' });
+  assert(Math.abs(fnbBonus.bundleDemandDelta - 0.18) < 0.001, 'Check 5 Room bundle +18% demand delta missing');
+  const settleFnb = simulateDaySettlement(fnb, { adr: 320, otaQuota: 20, acceptGroup: false });
+  const expectedTrevpar = Math.round(
+    (settleFnb.audit.revenue + settleFnb.audit.fnbRevenue + settleFnb.audit.amenityRevenue) /
+      getTotalRooms(fnb),
+  );
+  assert(
+    Number.isFinite(settleFnb.audit.trevPAR) && settleFnb.audit.trevPAR === expectedTrevpar,
+    `Check 5 TRevPAR mismatch: ${settleFnb.audit.trevPAR} vs ${expectedTrevpar}`,
+  );
+  console.log(
+    `  [PASS] Phase 2 Check 5 (F&B & TRevPAR): ¥120k/3d built, RainSpoilage=-¥${fnbFreshRain.fnbSpoilageLoss}, BundleDemand=+18%, TRevPAR=¥${settleFnb.audit.trevPAR}/room`,
+  );
+
+  // Check 6: POMEC Dynamic Engineering Maintenance Exact Values (¥2,400 -> ¥11,160 / ¥365)
+  let pom = createInitialGameState(9810, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  assert(calculateRepairCost(pom, 20) === 2400 && calculateDailyEngineeringFee(pom) === 0, 'Check 6 baseline ¥2,400 / ¥0 mismatch');
+  pom = { ...pom, cash: 3_000_000, isEndless: true, day: 35, quarter: 2, phase: 'audit' };
+  pom = gameReducer(pom, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: 'sleep_core', batch: 10 }); // 42,000 * 1.0
+  pom = gameReducer(pom, { type: 'BUILD_FNB_RESTAURANT' }); // 120,000 * 1.0
+  pom = gameReducer(pom, { type: 'BUILD_AMENITY', amenityId: 'pool_outdoor' }); // 160,000 * 1.3 = 208,000
+  pom = gameReducer(pom, { type: 'BUY_STAR_REPOSITIONING' }); // 450,000 * 0.8 = 360,000
+  const pomBrk = getMaintenanceAssetBreakdown(pom);
+  const pomRepair = calculateRepairCost(pom, 20);
+  const pomDaily = calculateDailyEngineeringFee(pom);
+  assert(
+    pomBrk.weightedCapEx === 730000 && pomRepair === 11160 && pomDaily === 365,
+    `Check 6 POMEC exact math failed: weighted=${pomBrk.weightedCapEx}, repair=${pomRepair}, daily=${pomDaily}`,
+  );
+  pom = gameReducer(pom, { type: 'OPEN_BRANCH', targetId: BRANCH_TARGETS[0].id, financingMode: 'full_cash' });
+  pom = gameReducer(pom, { type: 'START_MEMBER_APP_DEV', targetTier: 'v1_lite' });
+  assert(
+    getMaintenanceAssetBreakdown(pom).weightedCapEx === 730000 && calculateRepairCost(pom, 20) === 11160,
+    'Check 6 Branches & Member App must not increase HQ POMEC',
+  );
+  console.log(
+    `  [PASS] Phase 2 Check 6 (POMEC Dynamic Upkeep): ¥0 CapEx -> ¥2,400/¥0d; Weighted=¥${pomBrk.weightedCapEx.toLocaleString()} -> Repair=¥${pomRepair.toLocaleString()} & POMEC=¥${pomDaily}/d (Branches & App excluded)`,
+  );
+
+  // Check 7: Auto-Operate Allocation, 15d Skip Consistency & 5 Circuit Breakers
+  const d2Auto = createInitialGameState(9811, { scenarioId: 'old_town', personaId: 'ota_bd' });
+  assert(
+    gameReducer(d2Auto, { type: 'TOGGLE_AUTO_OPERATE', enabled: true }).autoOperateEnabled === false,
+    'Check 7 Auto-Operate must be disabled on Days 1-3',
+  );
+  let autoRun = playDays1To30Baseline(9812, 'old_town', 'ota_bd');
+  autoRun = {
+    ...autoRun,
+    phase: 'morning',
+    day: 5,
+    autoStopOnBigMarket: false,
+    history: autoRun.history.slice(0, 4),
+    schedule: autoRun.schedule.map((d, i) => ({
+      ...d,
+      day: i + 1,
+      weather: 'sunny' as const,
+      conditionId: 'weekday_normal' as const,
+    })),
+  };
+  // Verify 10R renovation closure prevents oversell in Auto-Operate allocation
+  let autoClosed = gameReducer({ ...autoRun, phase: 'audit' }, { type: 'START_ROOM_UPGRADE_BATCH', upgradeId: 'sleep_core', batch: 10 });
+  autoClosed = gameReducer(autoClosed, { type: 'ADVANCE_NEXT_DAY' });
+  const allocClosed = computeAutoDailyAllocation(autoClosed, { roomPrice: 320, otaShareRatio: 0.7, staffMode: 'standard' });
+  assert(
+    allocClosed.availableRooms === getTotalRooms(autoClosed) - 10 &&
+      allocClosed.otaRooms + allocClosed.memberRooms <= allocClosed.availableRooms,
+    'Check 7 Auto-Operate oversold renovation closed rooms',
+  );
+
+  // Run 15-day Auto-Operate session (Day 4 -> Day 18) and verify milestone stops & silent skip totals
+  let skipTest: GameState = {
+    ...createInitialGameState(9813, { scenarioId: 'cbd_flagship', personaId: 'ota_bd' }),
+    day: 4,
+    phase: 'morning',
+    cash: 250000,
+    rating: 4.8,
+    facilityCondition: 95,
+    autoStopOnBigMarket: false,
+    memberAppState: { tier: 'v1_lite', devInProgress: null, pendingInitialMembers: 0 },
+  };
+  skipTest = gameReducer(skipTest, { type: 'TOGGLE_AUTO_OPERATE', enabled: true });
+  skipTest = gameReducer(skipTest, { type: 'RUN_AUTO_OPERATE_STEP' });
+  let stoppedOnMilestone = false;
+  let totalSilentDays = 0;
+  let verifiedOpSumTotal = 0;
+
+  for (let guard = 0; guard < 20 && skipTest.day <= 18; guard++) {
+    if (skipTest.lastAutoSkipSummary) {
+      const sum = skipTest.lastAutoSkipSummary;
+      assert(
+        sum.daysSkipped <= AUTO_OPERATE_MAX_SILENT_DAYS,
+        `Check 7 exceeded max silent days (${sum.daysSkipped} > ${AUTO_OPERATE_MAX_SILENT_DAYS})`,
+      );
+      const matchingHist = skipTest.history.filter(
+        (h) => h.day >= sum.startDay && h.day <= sum.endDay,
+      );
+      const exactOpSum = matchingHist.reduce((acc, h) => acc + h.operatingProfit, 0);
+      assert(
+        matchingHist.length === sum.daysSkipped && exactOpSum === sum.totalOperatingProfit,
+        `Check 7 Skip summary mismatch: summaryOp=${sum.totalOperatingProfit} vs histOp=${exactOpSum}`,
+      );
+      totalSilentDays += sum.daysSkipped;
+      verifiedOpSumTotal += exactOpSum;
+    }
+
+    if (skipTest.phase === 'event' && skipTest.currentEvent) {
+      if (skipTest.day === 10 && skipTest.currentEvent.milestoneId) {
+        stoppedOnMilestone = true;
+      }
+      const pickedEv = chooseEventAction(skipTest, skipTest.currentEvent.choices);
+      skipTest = gameReducer(skipTest, {
+        type: 'RESOLVE_EVENT_CHOICE',
+        choiceId: pickedEv.choice.id,
+        usedAd: pickedEv.usedAd,
+      });
+      skipTest = gameReducer(skipTest, { type: 'CONTINUE_AUTO_OPERATE' });
+    } else if (skipTest.phase === 'morning') {
+      if (!skipTest.autoOperateEnabled) {
+        skipTest = gameReducer(skipTest, { type: 'TOGGLE_AUTO_OPERATE', enabled: true });
+      }
+      skipTest = gameReducer(skipTest, { type: 'RUN_AUTO_OPERATE_STEP' });
+    } else {
+      break;
+    }
+  }
+  assert(
+    stoppedOnMilestone && totalSilentDays >= 1,
+    `Check 7 failed: stoppedOnMilestone=${stoppedOnMilestone}, totalSilentDays=${totalSilentDays}`,
+  );
+
+  // Verify all required circuit breakers
+  const cbBase = {
+    ...createInitialGameState(9814, { scenarioId: 'old_town', personaId: 'ota_bd' }),
+    rating: 4.6,
+    facilityCondition: 95,
+  };
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 500 }).reason === 'low_cash_buffer', 'Breaker 1 failed');
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 100000, consecutiveLossDays: 3 }).reason === 'consecutive_loss_3d', 'Breaker 2 failed');
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 100000, facilityCondition: 58 }).reason === 'low_facility', 'Breaker 3 failed');
+  const peakSched = cbBase.schedule.map((s, idx) => (idx === 5 ? { ...s, weather: 'extreme' as const, conditionId: 'expo' as const } : s));
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 100000, schedule: peakSched, autoStopOnBigMarket: true }).reason === 'big_market_day', 'Breaker 4 failed');
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 100000, memberAppJustLaunchedDay: 6 }).reason === 'member_app_launched', 'Breaker 5 failed');
+  assert(evaluateAutoCircuitBreaker({ ...cbBase, day: 6, cash: 100000, rating: 3.9 }).reason === 'low_rating', 'Breaker low_rating failed');
+  console.log(
+    `  [PASS] Phase 2 Check 7 (Auto-Operate & Circuit Breakers): D<=3 blocked, ClosedRooms avail=${allocClosed.availableRooms}R (no oversell), 15d loop skipped=${totalSilentDays}d (D10 milestone stopped, OpSum=¥${verifiedOpSumTotal.toLocaleString()}), 5 breakers verified`,
   );
 }
 
@@ -1335,18 +1935,22 @@ console.log('Running targeted persona & Endless V1/V2 assertions...');
 verifySpecificPersonaHooks();
 verifyEndlessV1Boundaries();
 verifyEndlessV1NinetyDays();
-verifyV2AcceptanceTests();
+const v2SummaryGop = verifyV2AcceptanceTests();
 verifyPhase1AcceptanceSuite();
-console.log('✓ All persona, Endless V1/V2 & Phase 1 boundaries verified!\n');
+verifyPhase2AcceptanceSuite();
+console.log('✓ All persona, Endless V1/V2, Phase 1 & Phase 2 checks 1–7 verified!\n');
 
-console.log('Running 4 Scenarios x 4 Personas (16 combos, Days 1–45)...');
+console.log('Check 8: Running 4 Scenarios x 4 Personas (16 combos x 3 seeds = 48 runs, Days 1–45)...');
 let totalPass = 0;
+let nanOrSoftlockErrors = 0;
 for (const sc of SCENARIO_LIST) {
   for (const p of PERSONA_LIST) {
     const reports = [1, 2, 3].map((runIdx) =>
       runCombo(sc.id, p.id, 'standard', 20260 + runIdx * 997 + SCENARIO_LIST.indexOf(sc) * 31),
     );
     const cleared30 = reports.filter((r) => r.daysSurvived >= 30).length;
+    const hasBad = reports.some((r) => !Number.isFinite(r.endingCash) || !Number.isFinite(r.avgRevPAR));
+    if (hasBad) nanOrSoftlockErrors += 1;
     const avgDays = (reports.reduce((s, r) => s + r.daysSurvived, 0) / reports.length).toFixed(1);
     const avgCash = Math.round(reports.reduce((s, r) => s + r.endingCash, 0) / reports.length);
     const avgRevpar = Math.round(reports.reduce((s, r) => s + r.avgRevPAR, 0) / reports.length);
@@ -1356,7 +1960,8 @@ for (const sc of SCENARIO_LIST) {
     );
   }
 }
+assert(nanOrSoftlockErrors === 0, `Matrix detected ${nanOrSoftlockErrors} NaN/softlock errors!`);
 
 console.log(
-  `\nMatrix complete: ${totalPass}/48 runs reached Day 30+ cleanly with zero NaN or soft-locks.`,
+  `\n[PASS] Phase 2 Check 8 (4x4 Matrix & 90d GOP): ${totalPass}/48 runs reached Day 30+ with 0 NaN/softlocks; 90d Avg 15d GOP=${(v2SummaryGop * 100).toFixed(2)}% (target >= ${((ENDLESS_V2_BALANCE.gopMinMargin + 0.05) * 100).toFixed(1)}%).`,
 );

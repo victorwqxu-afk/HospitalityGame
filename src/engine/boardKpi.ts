@@ -1,4 +1,7 @@
-import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
+import {
+  ENDLESS_V2_BALANCE,
+  getScaledIdleCashThreshold,
+} from '../data/endlessV2';
 import type { LocalizedText } from '../data/scenarios';
 import type {
   BoardFireReason,
@@ -45,11 +48,13 @@ export function evaluateDailyBoardKpi(
     netProfit: 0,
     daysCounted: 0,
   };
+  const nextConsecutiveLossDays =
+    audit.operatingProfit < 0 ? (state.consecutiveLossDays ?? 0) + 1 : 0;
 
   if (!state.isEndless) {
     return {
       rolling15dStats: prevRolling,
-      consecutiveLossDays: 0,
+      consecutiveLossDays: nextConsecutiveLossDays,
       brandRedlineDays: 0,
       boardTrust: state.boardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust,
       lastGopMargin: state.lastGopMargin ?? null,
@@ -64,9 +69,6 @@ export function evaluateDailyBoardKpi(
     netProfit: prevRolling.netProfit + audit.operatingProfit,
     daysCounted: prevRolling.daysCounted + 1,
   };
-
-  const nextConsecutiveLossDays =
-    audit.operatingProfit < 0 ? (state.consecutiveLossDays ?? 0) + 1 : 0;
 
   const effectiveBrandMinRating = state.amenities?.hasGym
     ? Math.round((ENDLESS_V2_BALANCE.brandMinRating - 0.2) * 10) / 10
@@ -172,10 +174,12 @@ export function evaluateIdleCashAssessment(
     | 'idleCashDays'
     | 'hasStarRepositioning'
     | 'hasAnnexAcquired'
-  >,
+  > &
+    Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
 ): IdleCashAssessmentResult {
   const trust = state.boardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust;
   const ownerVal = state.ownerValuation ?? 0;
+  const threshold = getScaledIdleCashThreshold(state);
 
   if (!state.isEndless || (state.hasStarRepositioning && state.hasAnnexAcquired)) {
     return {
@@ -190,7 +194,7 @@ export function evaluateIdleCashAssessment(
     };
   }
 
-  if (state.cash <= ENDLESS_V2_BALANCE.idleCashThreshold) {
+  if (state.cash <= threshold) {
     return {
       nextCash: state.cash,
       nextOwnerValuation: ownerVal,
@@ -203,13 +207,14 @@ export function evaluateIdleCashAssessment(
     };
   }
 
+  const thresholdK = Math.round(threshold / 1000);
   const nextIdle = (state.idleCashDays ?? 0) + 1;
   if (nextIdle < ENDLESS_V2_BALANCE.idleCashMaxDays) {
     const alerts: LocalizedText[] = [];
     if (nextIdle >= 5) {
       alerts.push({
-        zh: `🏦 集团资金监控：账上闲置现金连续 ${nextIdle}/${ENDLESS_V2_BALANCE.idleCashMaxDays} 天超 ¥50万，请尽快用于重资产投资！`,
-        en: `🏦 Capital Audit: Cash >¥500k idle for ${nextIdle}/${ENDLESS_V2_BALANCE.idleCashMaxDays} days—invest in Heavy Assets soon!`,
+        zh: `🏦 集团资金监控：账上闲置现金连续 ${nextIdle}/${ENDLESS_V2_BALANCE.idleCashMaxDays} 天超 ¥${threshold.toLocaleString()}，请尽快用于重资产投资！`,
+        en: `🏦 Capital Audit: Cash >¥${thresholdK}k idle for ${nextIdle}/${ENDLESS_V2_BALANCE.idleCashMaxDays} days—invest in Heavy Assets soon!`,
       });
     }
     return {
@@ -242,8 +247,8 @@ export function evaluateIdleCashAssessment(
     valuationCredit,
     alerts: [
       {
-        zh: `🚨 集团资金调拨：闲置现金超 ¥50万 满 7 天，董事会强制抽调 ¥${sweptAmount.toLocaleString()}（仅 50% 计入身价 +¥${valuationCredit.toLocaleString()}），信任 -1！`,
-        en: `🚨 Group Cash Sweep: Idle >¥500k for 7d! Board swept ¥${sweptAmount.toLocaleString()} (50% credited to Owner Valuation), Trust -1!`,
+        zh: `🚨 集团资金调拨：闲置现金超 ¥${threshold.toLocaleString()} 满 7 天，董事会强制抽调 ¥${sweptAmount.toLocaleString()}（仅 50% 计入身价 +¥${valuationCredit.toLocaleString()}），信任 -1！`,
+        en: `🚨 Group Cash Sweep: Idle >¥${thresholdK}k for 7d! Board swept ¥${sweptAmount.toLocaleString()} (50% credited to Owner Valuation), Trust -1!`,
       },
     ],
     firedReason: nextTrust <= 0 ? 'idle_cash_trust_zero' : null,
@@ -263,6 +268,7 @@ export interface BoardKpiHudSummary {
   maxBrandRedlineDays: number;
   idleCashDays: number;
   maxIdleCashDays: number;
+  idleCashThreshold: number;
   idleCheckActive: boolean;
 }
 
@@ -280,7 +286,7 @@ export function getBoardKpiHudSummary(
     | 'hasStarRepositioning'
     | 'hasAnnexAcquired'
   > &
-    Partial<Pick<GameState, 'amenities'>>,
+    Partial<Pick<GameState, 'amenities' | 'baseTotalRooms' | 'scenarioId'>>,
 ): BoardKpiHudSummary {
   const rolling = state.rolling15dStats ?? { grossRevenue: 0, netProfit: 0, daysCounted: 0 };
   const rollingGopMargin =
@@ -310,6 +316,7 @@ export function getBoardKpiHudSummary(
     maxBrandRedlineDays: ENDLESS_V2_BALANCE.maxBrandRedlineDays,
     idleCashDays: state.idleCashDays ?? 0,
     maxIdleCashDays: ENDLESS_V2_BALANCE.idleCashMaxDays,
+    idleCashThreshold: getScaledIdleCashThreshold(state),
     idleCheckActive: !(state.hasStarRepositioning && state.hasAnnexAcquired),
   };
 }

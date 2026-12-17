@@ -8,11 +8,12 @@ export const MEMBER_SYSTEM_CONFIG = {
   tierHighThreshold: 300,
   tierHighCostMult: 3.0,
   tierHighNaturalConvMult: 0.5,
-  memberPriceDiscountRate: 0.9,
-  memberPerkCostPerRoom: 30,
-  pointsRedemptionThresholdNights: 60,
+  memberPriceDiscountRate: 0.95,
+  memberPerkCostPerRoom: 15,
+  memberPerkCostPerRoomV2App: 10,
+  pointsRedemptionThresholdNights: 100,
   pointsFreeRoomsRatio: 0.35,
-  pointsFreeRoomsCap: 5,
+  pointsFreeRoomsCap: 3,
   dormantDecayDays: 10,
   dormantDecayRatio: 0.1,
   highExpectationFacilityThreshold: 70,
@@ -21,6 +22,7 @@ export const MEMBER_SYSTEM_CONFIG = {
 
 export type MemberPromoBlockReason =
   | 'already_today'
+  | 'app_locked'
   | 'cooldown'
   | 'quarter_limit'
   | 'insufficient_cash';
@@ -65,7 +67,8 @@ export function canRunMemberPromo(
     | 'marketingUsedToday'
     | 'memberPromoCooldown'
     | 'memberPromoCountQuarter'
-  >,
+  > &
+    Partial<Pick<GameState, 'memberAppState'>>,
   baseCost: number,
 ): MemberPromoAvailability {
   const costMultiplier = getMemberPromoCostMultiplier(state.memberPool);
@@ -74,6 +77,17 @@ export function canRunMemberPromo(
   const quarterUsed = Math.max(0, Math.round(state.memberPromoCountQuarter ?? 0));
   const quarterLimit = MEMBER_SYSTEM_CONFIG.promoQuarterLimit;
 
+  if (state.memberAppState?.tier === 'none') {
+    return {
+      allowed: false,
+      reason: 'app_locked',
+      cost,
+      costMultiplier,
+      cooldownLeft,
+      quarterUsed,
+      quarterLimit,
+    };
+  }
   if (state.marketingUsedToday) {
     return {
       allowed: false,
@@ -134,6 +148,7 @@ export interface MemberNightSettlementInput {
   effectiveAdr: number;
   prevMemberRoomNightsAcc: number;
   memberCashflowFrozen: boolean;
+  memberPerkCostPerRoom?: number;
 }
 
 export interface MemberNightSettlementResult {
@@ -143,6 +158,7 @@ export interface MemberNightSettlementResult {
   memberRevenue: number;
   pointsRedemptionLostRevenue: number;
   memberPerkCost: number;
+  memberPerkUnitCost: number;
   nextMemberRoomNightsAcc: number;
 }
 
@@ -151,6 +167,7 @@ export function calculateMemberNightSettlement({
   effectiveAdr,
   prevMemberRoomNightsAcc,
   memberCashflowFrozen,
+  memberPerkCostPerRoom = MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom,
 }: MemberNightSettlementInput): MemberNightSettlementResult {
   const safeSold = Math.max(0, Math.round(memberSold));
   const safePrevAcc = Math.max(0, Math.round(prevMemberRoomNightsAcc));
@@ -177,7 +194,7 @@ export function calculateMemberNightSettlement({
   const paidMemberRooms = Math.max(0, safeSold - pointsFreeRooms);
   const memberRevenue = memberCashflowFrozen ? 0 : paidMemberRooms * memberUnitPrice;
   const pointsRedemptionLostRevenue = memberCashflowFrozen ? 0 : pointsFreeRooms * memberUnitPrice;
-  const memberPerkCost = safeSold * MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom;
+  const memberPerkCost = safeSold * memberPerkCostPerRoom;
 
   return {
     memberUnitPrice,
@@ -186,6 +203,7 @@ export function calculateMemberNightSettlement({
     memberRevenue,
     pointsRedemptionLostRevenue,
     memberPerkCost,
+    memberPerkUnitCost: memberPerkCostPerRoom,
     nextMemberRoomNightsAcc,
   };
 }
@@ -194,12 +212,20 @@ export function evaluateDormantMemberDecay(
   memberPool: number,
   daysSinceLastMemberPromo: number,
   ranPromoToday: boolean,
+  appLocked = false,
 ): {
   nextDaysSincePromo: number;
   decayedMembers: number;
   nextMemberPool: number;
 } {
-  const safePool = Number.isFinite(memberPool) ? Math.max(1, memberPool) : 15;
+  const safePool = Number.isFinite(memberPool) ? Math.max(0, memberPool) : 0;
+  if (appLocked || safePool <= 0) {
+    return {
+      nextDaysSincePromo: 0,
+      decayedMembers: 0,
+      nextMemberPool: safePool,
+    };
+  }
   if (ranPromoToday) {
     return {
       nextDaysSincePromo: 0,

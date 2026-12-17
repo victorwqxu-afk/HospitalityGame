@@ -1,4 +1,5 @@
 import { hasEndlessTitle } from '../data/endlessTitles';
+import { canEnableAutoOperate } from '../engine/autoOperateSystem';
 import {
   ADR_STEP,
   MAX_ADR,
@@ -9,9 +10,14 @@ import {
 } from '../engine/constants';
 import type { DecisionForecastPreview } from '../engine/economy';
 import {
+  MEMBER_APP_CONFIG,
+  getMemberAppDevCost,
+} from '../engine/memberAppSystem';
+import {
   OTA_WEIGHT_CONFIG,
   getEffectiveOtaExposure,
   getOtaCpcCost,
+  getOtaGoldContractSignFee,
   getOtaQuotaWarningState,
 } from '../engine/otaWeightSystem';
 import type { DailyDecision, GameState } from '../engine/types';
@@ -25,6 +31,11 @@ interface OperationsDockProps {
   onUpdateDecision: (patch: Partial<DailyDecision>) => void;
   onBuyOtaCpcBoost: () => void;
   onSignOtaGoldContract: () => void;
+  onStartMemberAppDev: (targetTier: 'v1_lite' | 'v2_native') => void;
+  onToggleAutoOperate: (enabled?: boolean) => void;
+  onSetAutoStopBigMarket: (enabled: boolean) => void;
+  onRunAutoOperateStep: () => void;
+  onDismissAutoAlert: () => void;
   onConfirmDecision: () => void;
 }
 
@@ -34,6 +45,11 @@ export function OperationsDock({
   onUpdateDecision,
   onBuyOtaCpcBoost,
   onSignOtaGoldContract,
+  onStartMemberAppDev,
+  onToggleAutoOperate,
+  onSetAutoStopBigMarket,
+  onRunAutoOperateStep,
+  onDismissAutoAlert,
   onConfirmDecision,
 }: OperationsDockProps) {
   const lang = useMetaStore((s) => s.language);
@@ -48,6 +64,21 @@ export function OperationsDock({
   const cpcCooldownLeft = Math.max(0, state.otaCpcCooldownDays ?? 0);
   const cpcBoostDaysLeft = Math.max(0, state.otaCpcBoostDaysLeft ?? 0);
   const goldDaysLeft = Math.max(0, state.otaGoldContractDaysLeft ?? 0);
+  const goldCooldownLeft = Math.max(0, state.otaGoldContractCooldownDays ?? 0);
+  const goldSignFee = getOtaGoldContractSignFee(state);
+
+  const appState = state.memberAppState ?? { tier: 'none', devInProgress: null, pendingInitialMembers: 0 };
+  const appTier = appState.tier;
+  const appDev = appState.devInProgress;
+  const v1DevCost = getMemberAppDevCost('v1_lite', appTier, state.personaId);
+  const v2UpgradeCost = getMemberAppDevCost('v2_native', appTier, state.personaId);
+
+  const autoAllowed = canEnableAutoOperate(state);
+  const lockedRate = state.lockedStrategy?.roomPrice ?? preview.effectiveAdr;
+  const lockedOtaPct = Math.round(
+    (state.lockedStrategy?.otaShareRatio ?? (remAfterGroup > 0 ? preview.otaCap / remAfterGroup : 0)) *
+      100,
+  );
 
   const upcomingMilestone = [
     MILESTONE_INFO.bill_day_10,
@@ -83,6 +114,7 @@ export function OperationsDock({
 
   const applyQuotaPreset = (mode: 'all_ota' | 'balanced' | 'private_only') => {
     if (preview.otaLocked) return;
+    if (appTier === 'none' && mode !== 'all_ota') return;
     playTick();
     if (mode === 'all_ota') {
       onUpdateDecision({ otaQuota: remAfterGroup });
@@ -100,12 +132,83 @@ export function OperationsDock({
 
   return (
     <section className="dock-body phase-enter" aria-label={lang === 'en' ? 'Operations Console' : '今日经营控制台'}>
-      {/* Endless Morning Alerts (Deferred Cash Due / Freeze End / Commitment Completion / Renovations) */}
+      {/* Circuit Breaker Alert Banner */}
+      {state.autoCircuitBreakerAlert && (
+        <div
+          id="auto-circuit-breaker-banner"
+          className="glass-card coral-edge"
+          style={{ padding: '7px 10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}
+        >
+          <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--coral)', lineHeight: 1.4 }}>
+            {pickText(state.autoCircuitBreakerAlert.message, lang)}
+          </span>
+          <button
+            id="dismiss-auto-alert-btn"
+            type="button"
+            className="preset-btn"
+            style={{ flexShrink: 0, minHeight: '24px', padding: '0 7px' }}
+            onClick={onDismissAutoAlert}
+          >
+            {lang === 'en' ? 'OK' : '知悉'}
+          </button>
+        </div>
+      )}
+
+      {/* Auto-Operate Control Bar */}
+      <div className={`auto-operate-bar ${state.autoOperateEnabled ? 'active' : ''}`}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+          <button
+            id="toggle-auto-operate-btn"
+            type="button"
+            className={`preset-btn ${state.autoOperateEnabled ? 'active' : ''}`}
+            disabled={!autoAllowed}
+            title={!autoAllowed ? pickText(UI_TEXT.autoOperateUnlockHint, lang) : undefined}
+            onClick={() => {
+              playTick();
+              onToggleAutoOperate();
+            }}
+          >
+            {pickText(UI_TEXT.autoOperateBtn, lang)}
+            {state.autoOperateEnabled
+              ? ` · ¥${lockedRate} / OTA ${lockedOtaPct}%`
+              : !autoAllowed
+                ? ` (${pickText(UI_TEXT.autoOperateUnlockHint, lang)})`
+                : ''}
+          </button>
+        </div>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            fontSize: '11px',
+            color: 'var(--text-secondary)',
+            cursor: 'pointer',
+            userSelect: 'none',
+          }}
+        >
+          <input
+            id="auto-stop-big-market-checkbox"
+            type="checkbox"
+            checked={state.autoStopOnBigMarket}
+            onChange={(e) => onSetAutoStopBigMarket(e.target.checked)}
+          />
+          {pickText(UI_TEXT.autoStopBigMarketLabel, lang)}
+        </label>
+      </div>
+
+      {/* Endless Morning Alerts */}
       {(state.morningAlerts ?? []).length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           {(state.morningAlerts ?? []).map((alert, idx) => {
             const text = pickText(alert, lang);
-            const isDebit = text.includes(' -¥') || text.includes('扣款') || text.includes('Debit') || text.includes('流失') || text.includes('违约');
+            const isDebit =
+              text.includes(' -¥') ||
+              text.includes('扣款') ||
+              text.includes('Debit') ||
+              text.includes('流失') ||
+              text.includes('违约') ||
+              text.includes('熔断');
             return (
               <div
                 key={idx}
@@ -206,19 +309,19 @@ export function OperationsDock({
           </div>
         </div>
 
-        <div className="card-row-between" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+        <div className="card-row-between" style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
           <span>
             {diffPct === 0
               ? lang === 'en'
-                ? '✓ Right at market fair rate'
-                : '✓ 贴合今日市场公允价'
+                ? '= Fair market rate'
+                : '＝ 贴合今日参考价'
               : diffPct > 0
                 ? lang === 'en'
-                  ? `📈 +${diffPct}% above fair rate`
-                  : `📈 高出参考价 ${diffPct}%`
+                  ? `+${diffPct}% vs fair`
+                  : `高于参考价 +${diffPct}%`
                 : lang === 'en'
-                  ? `📉 ${Math.abs(diffPct)}% below fair rate`
-                  : `📉 低于参考价 ${Math.abs(diffPct)}%`}
+                  ? `-${Math.abs(diffPct)}% vs fair`
+                  : `低于参考价 ${Math.abs(diffPct)}%`}
           </span>
           <span className="tabular">¥{MIN_ADR}~¥{preview.adrCeiling}</span>
         </div>
@@ -270,7 +373,7 @@ export function OperationsDock({
         )}
       </div>
 
-      {/* OTA Quota Control + Weight Game Theory */}
+      {/* OTA Quota Control + Weight Game Theory + Inline Member App Gate */}
       <div
         className={`glass-card ${preview.otaLocked || otaWarning.level === 'low' ? 'amber-edge' : otaWarning.level === 'peak_danger' || otaWarning.level === 'gold_breach' ? 'coral-edge' : ''}`}
         style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}
@@ -293,11 +396,72 @@ export function OperationsDock({
               {pickText(UI_TEXT.otaQuotaAllocated, lang)} {preview.otaCap}
             </span>
             <span style={{ color: 'var(--text-muted)' }}>|</span>
-            <span style={{ color: 'var(--lime-bright)', fontWeight: 700 }}>
+            <span
+              style={{
+                color: appTier === 'none' ? 'var(--text-muted)' : 'var(--lime-bright)',
+                fontWeight: 700,
+              }}
+            >
               {pickText(UI_TEXT.otaQuotaMembers, lang)} {preview.reservedForMembers}
+              {appTier === 'none' ? (lang === 'en' ? ' (Walk-in only)' : ' (仅散客)') : ''}
             </span>
           </div>
         </div>
+
+        {/* Inline Member App Lock / V1->V2 Upgrade Prompt */}
+        {appTier === 'none' && (
+          <div id="dock-member-app-card" className="member-app-card" style={{ marginBottom: 0 }}>
+            <div className="card-row-between" style={{ gap: '6px' }}>
+              <span style={{ fontSize: '11px', fontWeight: 700, color: '#1d4ed8' }}>
+                📱 {appDev
+                  ? lang === 'en'
+                    ? `Building Lite Loyalty App · ${appDev.daysLeft}d left`
+                    : `基础会员小程序研发中 · 剩 ${appDev.daysLeft} 天 (待导入 ${appState.pendingInitialMembers} 粉)`
+                  : pickText(UI_TEXT.memberAppLockedHint, lang)}
+              </span>
+              {!appDev && (
+                <button
+                  id="dock-build-v1-app-btn"
+                  type="button"
+                  className="preset-btn active"
+                  style={{ flexShrink: 0, minHeight: '26px', padding: '0 8px' }}
+                  disabled={state.cash < v1DevCost}
+                  onClick={() => onStartMemberAppDev('v1_lite')}
+                >
+                  {pickText(UI_TEXT.memberAppBuildV1Btn, lang)} · ¥{v1DevCost.toLocaleString()}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {appTier === 'v1_lite' && state.memberPool >= 100 && (
+          <div id="dock-member-app-cap-card" className="member-app-card" style={{ marginBottom: 0 }}>
+            <div className="card-row-between" style={{ gap: '6px' }}>
+              <span className="tabular" style={{ fontSize: '11px', fontWeight: 700, color: '#b45309' }}>
+                ⚠️ {appDev
+                  ? lang === 'en'
+                    ? `Upgrading Native App V2 · ${appDev.daysLeft}d left`
+                    : `独立会员 App V2 研发中 · 剩 ${appDev.daysLeft} 天`
+                  : lang === 'en'
+                    ? `V1 Pool ${Math.round(state.memberPool)}/${MEMBER_APP_CONFIG.v1_lite.memberPoolCap} (Near Cap)`
+                    : `会员池 ${Math.round(state.memberPool)}/${MEMBER_APP_CONFIG.v1_lite.memberPoolCap} 即将触顶`}
+              </span>
+              {!appDev && (
+                <button
+                  id="dock-upgrade-v2-app-btn"
+                  type="button"
+                  className="preset-btn active"
+                  style={{ flexShrink: 0, minHeight: '26px', padding: '0 8px' }}
+                  disabled={state.cash < v2UpgradeCost}
+                  onClick={() => onStartMemberAppDev('v2_native')}
+                >
+                  {pickText(UI_TEXT.memberAppUpgradeV2Btn, lang)} · ¥{v2UpgradeCost.toLocaleString()}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {preview.otaLocked && (
           <div
@@ -404,6 +568,7 @@ export function OperationsDock({
                 id="preset-balanced"
                 type="button"
                 className="preset-btn"
+                disabled={appTier === 'none'}
                 onClick={() => applyQuotaPreset('balanced')}
               >
                 {pickText(UI_TEXT.presetBalanced, lang)}
@@ -412,6 +577,7 @@ export function OperationsDock({
                 id="preset-private-only"
                 type="button"
                 className={`preset-btn ${preview.otaCap === 0 ? 'active' : ''}`}
+                disabled={appTier === 'none'}
                 onClick={() => applyQuotaPreset('private_only')}
               >
                 {pickText(UI_TEXT.presetPrivateOnly, lang)}
@@ -436,12 +602,14 @@ export function OperationsDock({
                 id="sign-ota-gold-btn"
                 type="button"
                 className={`preset-btn ${goldDaysLeft > 0 ? 'active' : ''}`}
-                disabled={goldDaysLeft > 0}
+                disabled={goldDaysLeft > 0 || goldCooldownLeft > 0 || state.cash < goldSignFee}
                 onClick={onSignOtaGoldContract}
               >
                 {goldDaysLeft > 0
                   ? `${pickText(UI_TEXT.otaGoldActiveBadge, lang)} (${goldDaysLeft}d · ≥${Math.round(OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio * 100)}%)`
-                  : `${pickText(UI_TEXT.otaGoldBtn, lang)} (-2%${lang === 'en' ? ' fee' : '佣'})`}
+                  : goldCooldownLeft > 0
+                    ? `${pickText(UI_TEXT.otaGoldBtn, lang)} (${lang === 'en' ? `CD ${goldCooldownLeft}d` : `冷却${goldCooldownLeft}天`})`
+                    : `${pickText(UI_TEXT.otaGoldBtn, lang)} · ¥${goldSignFee.toLocaleString()}`}
               </button>
             </div>
           </>
@@ -508,9 +676,13 @@ export function OperationsDock({
         id="confirm-decision-btn"
         type="button"
         className="btn-lime"
-        onClick={onConfirmDecision}
+        onClick={state.autoOperateEnabled && autoAllowed ? onRunAutoOperateStep : onConfirmDecision}
       >
-        {pickText(UI_TEXT.openBusinessBtn, lang)}
+        {state.autoOperateEnabled && autoAllowed
+          ? lang === 'en'
+            ? '⚡ Run Auto-Operate →'
+            : '⚡ 托管推进营业 →'
+          : pickText(UI_TEXT.openBusinessBtn, lang)}
       </button>
     </section>
   );

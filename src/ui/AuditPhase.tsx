@@ -6,24 +6,56 @@ import {
   type AmenityBuildActionId,
   type AmenityToggleTarget,
 } from '../data/amenities';
+import {
+  BRANCH_CONFIG,
+  BRANCH_DIRECTIVES,
+  BRANCH_MANAGER_STYLES,
+  BRANCH_TARGETS,
+  type BranchDirective,
+  type BranchFinancingMode,
+  type BranchManagerStyle,
+} from '../data/branchConfig';
 import { getEndlessTitleModifiers } from '../data/endlessTitles';
-import { ENDLESS_V2_BALANCE, getStarRepositioningDemandDecay } from '../data/endlessV2';
+import {
+  ENDLESS_V2_BALANCE,
+  getScaledStarRepositioningBaseCost,
+  getStarRepositioningDemandDecay,
+} from '../data/endlessV2';
+import {
+  DEFAULT_FNB_STATE,
+  FNB_CHEF_LIST,
+  FNB_CONFIG,
+  FNB_INGREDIENT_LIST,
+  FNB_POSITIONING_LIST,
+  type FnbChefTier,
+  type FnbIngredientMode,
+  type FnbPositioning,
+} from '../data/fnbConfig';
 import { PERSONAS } from '../data/personas';
 import {
   ROOM_UPGRADE_LIST,
   getRoomUpgradeProgress,
   type RoomUpgradeId,
 } from '../data/roomUpgrades';
+import { getBranchExpansionQuote } from '../engine/branchSystem';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
   BRIDGE_LOAN_PRINCIPAL,
   BRIDGE_LOAN_REPAY,
   BRIDGE_LOAN_TERM_DAYS,
-  MAINTENANCE_COST,
-  MAINTENANCE_RESTORE,
   MAX_DAYS,
 } from '../engine/constants';
 import { getNextExpansionOffer, getTotalRooms } from '../engine/expansions';
+import {
+  MAINTENANCE_BALANCE,
+  estimateMaintenanceIncrease,
+  getNextMaintenancePoints,
+  getRepairCostBreakdown,
+} from '../engine/maintenanceSystem';
+import {
+  MEMBER_APP_CONFIG,
+  getMemberAppDevCost,
+} from '../engine/memberAppSystem';
 import {
   MEMBER_SYSTEM_CONFIG,
   canRunMemberPromo,
@@ -36,16 +68,32 @@ import type {
   MarketingActionId,
   UpgradeId,
 } from '../engine/types';
-import { MARKETING_ACTION_LIST } from '../engine/upgrades';
+import { MARKETING_ACTION_LIST, UPGRADE_LIST } from '../engine/upgrades';
 import { pickText, UI_TEXT } from '../i18n';
 import { useMetaStore } from '../store/useMetaStore';
 
 interface AuditPhaseProps {
   state: GameState;
-  onBuyUpgrade?: (id: UpgradeId) => void;
+  onBuyUpgrade: (id: UpgradeId) => void;
   onStartRoomUpgradeBatch: (upgradeId: RoomUpgradeId, batch: 5 | 10 | 'all') => void;
   onBuildAmenity: (amenityId: AmenityBuildActionId) => void;
   onToggleAmenityPublicPass: (target: AmenityToggleTarget) => void;
+  onBuildFnbRestaurant: () => void;
+  onSetFnbConfig: (
+    patch: Partial<{
+      positioning: FnbPositioning;
+      ingredientMode: FnbIngredientMode;
+      chefTier: FnbChefTier;
+      bundleWithRooms: boolean;
+    }>,
+  ) => void;
+  onOpenBranch: (targetId: string, financingMode: BranchFinancingMode) => void;
+  onStartBranchExpansion: (branchId: string) => void;
+  onUpdateBranchSettings: (
+    branchId: string,
+    patch: Partial<{ managerStyle: BranchManagerStyle; directive: BranchDirective }>,
+  ) => void;
+  onStartMemberAppDev: (targetTier: 'v1_lite' | 'v2_native') => void;
   onRunMarketing: (id: MarketingActionId) => void;
   onRunExpansion: (id: ExpansionActionId) => void;
   onBuyStarRepositioning: () => void;
@@ -56,18 +104,22 @@ interface AuditPhaseProps {
   onAdvanceDay: () => void;
 }
 
-const EXPANSION_ORDER: ExpansionActionId[] = [
-  'expand_rooms',
-  'renovate_rooms',
-  'upgrade_restaurant',
-  'open_branch',
-];
+const EXPANSION_ORDER: ExpansionActionId[] = ['expand_rooms', 'renovate_rooms'];
+
+type AuditTabId = 'scale' | 'upgrades' | 'amenities' | 'fnb' | 'marketing' | 'heavy';
 
 export function AuditPhase({
   state,
+  onBuyUpgrade,
   onStartRoomUpgradeBatch,
   onBuildAmenity,
   onToggleAmenityPublicPass,
+  onBuildFnbRestaurant,
+  onSetFnbConfig,
+  onOpenBranch,
+  onStartBranchExpansion,
+  onUpdateBranchSettings,
+  onStartMemberAppDev,
   onRunMarketing,
   onRunExpansion,
   onBuyStarRepositioning,
@@ -78,13 +130,12 @@ export function AuditPhase({
   onAdvanceDay,
 }: AuditPhaseProps) {
   const lang = useMetaStore((s) => s.language);
-  const [activeTab, setActiveTab] = useState<'scale' | 'upgrades' | 'amenities' | 'marketing' | 'heavy'>('scale');
+  const [activeTab, setActiveTab] = useState<AuditTabId>('scale');
   const [showLedger, setShowLedger] = useState(false);
+  const [showPomecBreakdown, setShowPomecBreakdown] = useState(false);
 
   const audit = state.lastAudit;
   if (!audit) return null;
-
-  const currentTab = !state.isEndless && activeTab === 'heavy' ? 'scale' : activeTab;
 
   const canBorrow =
     !state.bridgeLoan &&
@@ -98,18 +149,32 @@ export function AuditPhase({
 
   const netPositive = audit.netCashChange >= 0;
   const persona = PERSONAS[state.personaId];
-  const replyGain = (0.04 * persona.reviewReplyBonusMultiplier).toFixed(2);
   const reviews = generateNightReviews(state, audit);
+
+  const repairPoints = getNextMaintenancePoints(state.facilityCondition);
+  const pomec = getRepairCostBreakdown(state, repairPoints);
   const canMaintain =
     !state.maintenanceUsedToday &&
-    state.cash >= MAINTENANCE_COST &&
+    state.cash >= pomec.totalCost &&
     state.facilityCondition < 99.5;
   const canInvest = state.isEndless || state.day < MAX_DAYS;
   const starDecay = state.isEndless ? getStarRepositioningDemandDecay(state) : 0;
   const totalRooms = getTotalRooms(state);
   const am = state.amenities ?? DEFAULT_AMENITIES;
   const starCost = getStarRepositioningEffectiveCost(state);
+  const starBaseScaled = getScaledStarRepositioningBaseCost(state);
   const promoMult = getMemberPromoCostMultiplier(state.memberPool);
+
+  const fnb = state.fnbState ?? DEFAULT_FNB_STATE;
+  const appState = state.memberAppState ?? { tier: 'none', devInProgress: null, pendingInitialMembers: 0 };
+  const branches = state.branches ?? [];
+  const canOpenMoreBranches = branches.length < BRANCH_CONFIG.maxBranches;
+
+  const v1Cost = getMemberAppDevCost('v1_lite', appState.tier, state.personaId);
+  const v2Cost = getMemberAppDevCost('v2_native', appState.tier, state.personaId);
+
+  const fnbNetProfit = audit.fnbNetProfit ?? audit.restaurantProfit;
+  const trevPAR = audit.trevPAR ?? audit.revPAR;
 
   return (
     <section className="dock-body phase-enter">
@@ -145,9 +210,16 @@ export function AuditPhase({
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-            <span className="pill lime tabular">
-              {pickText(UI_TEXT.revparLabel, lang)} ¥{audit.revPAR}
-            </span>
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <span className="pill lime tabular">
+                {pickText(UI_TEXT.revparLabel, lang)} ¥{audit.revPAR}
+              </span>
+              {trevPAR > audit.revPAR && (
+                <span id="audit-trevpar-pill" className="pill cyan tabular">
+                  {pickText(UI_TEXT.trevparLabel, lang)} ¥{trevPAR}
+                </span>
+              )}
+            </div>
             <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
               <span
                 className={`pill tabular ${
@@ -157,18 +229,20 @@ export function AuditPhase({
                 {audit.ratingDelta >= 0 ? '+' : ''}
                 {audit.ratingDelta.toFixed(2)}★
               </span>
-              <span className="pill cyan tabular">
-                {lang === 'en' ? 'Members' : '会员'} {audit.memberPoolDelta >= 0 ? '+' : ''}
-                {audit.memberPoolDelta.toFixed(1)}
-              </span>
-              {audit.restaurantProfit > 0 && (
-                <span className="pill amber tabular">
-                  🍽️ +¥{audit.restaurantProfit.toLocaleString()}
+              {appState.tier !== 'none' && (
+                <span className="pill cyan tabular">
+                  {lang === 'en' ? 'Members' : '会员'} {audit.memberPoolDelta >= 0 ? '+' : ''}
+                  {audit.memberPoolDelta.toFixed(1)}
                 </span>
               )}
-              {audit.branchProfit > 0 && (
-                <span className="pill lime tabular">
-                  +¥{audit.branchProfit.toLocaleString()}
+              {fnb.built && (
+                <span className={`pill ${fnbNetProfit >= 0 ? 'amber' : 'coral'} tabular`}>
+                  🍽️ {fnbNetProfit >= 0 ? '+' : ''}¥{fnbNetProfit.toLocaleString()}
+                </span>
+              )}
+              {audit.branchProfit !== 0 && (
+                <span className={`pill ${audit.branchProfit >= 0 ? 'lime' : 'coral'} tabular`}>
+                  🏢 {audit.branchProfit >= 0 ? '+' : ''}¥{audit.branchProfit.toLocaleString()}
                 </span>
               )}
               {audit.ancillaryProfit > 0 && (
@@ -204,16 +278,20 @@ export function AuditPhase({
         {(() => {
           const totalInflow =
             audit.revenue +
-            audit.restaurantProfit +
-            audit.branchProfit +
+            (audit.fnbRevenue ?? Math.max(0, audit.restaurantProfit)) +
+            Math.max(0, audit.branchProfit) +
             audit.ancillaryProfit +
             (audit.amenityRevenue ?? 0);
           const totalOutflow =
             audit.commission +
             audit.vc +
             audit.fc +
+            (audit.fnbCost ?? 0) +
+            Math.max(0, -audit.branchProfit) +
             (audit.turnoverRent ?? 0) +
             (audit.ffeReserve ?? 0) +
+            (audit.engineeringFee ?? 0) +
+            (audit.memberAppItOpex ?? 0) +
             (audit.crmMaintenanceCost ?? 0) +
             (audit.memberPerkCost ?? 0) +
             (audit.amenityOpex ?? 0) +
@@ -320,8 +398,8 @@ export function AuditPhase({
                   <tr>
                     <td>
                       － {lang === 'en'
-                        ? `Member Welcome Perks (${audit.memberSold}R × ¥30)`
-                        : `会员礼遇成本 (${audit.memberSold} 间 × ¥30)`}
+                        ? `Member Welcome Perks (${audit.memberSold}R × ¥${audit.memberPerkUnitCost ?? MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom})`
+                        : `会员礼遇成本 (${audit.memberSold} 间 × ¥${audit.memberPerkUnitCost ?? MEMBER_SYSTEM_CONFIG.memberPerkCostPerRoom})`}
                     </td>
                     <td style={{ color: '#b45309' }}>-¥{audit.memberPerkCost.toLocaleString()}</td>
                   </tr>
@@ -330,8 +408,8 @@ export function AuditPhase({
                   <tr>
                     <td>
                       － {lang === 'en'
-                        ? `Turnover Rent (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}% Rev)`
-                        : `房东营业额抽成租金 (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}%)`}
+                        ? `Turnover Rent (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}% Room Rev)`
+                        : `房东营业额抽成租金 (${Math.round(ENDLESS_V2_BALANCE.turnoverRentRate * 100)}% 房费)`}
                     </td>
                     <td style={{ color: 'var(--coral)' }}>
                       -¥{audit.turnoverRent.toLocaleString()}
@@ -340,9 +418,25 @@ export function AuditPhase({
                 )}
                 {(audit.ffeReserve ?? 0) > 0 && (
                   <tr>
-                    <td>－ {lang === 'en' ? 'FF&E Hardware Reserve (5%)' : 'FF&E 硬件重置储备金 (5%)'}</td>
+                    <td>－ {lang === 'en' ? 'FF&E Hardware Reserve (5% Room)' : 'FF&E 硬件重置储备金 (5% 房费)'}</td>
                     <td style={{ color: '#b45309' }}>
                       -¥{audit.ffeReserve.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {(audit.engineeringFee ?? 0) > 0 && (
+                  <tr>
+                    <td>－ {lang === 'en' ? 'Engineering Maintenance (POMEC)' : '工程基础维保（POMEC）'}</td>
+                    <td style={{ color: '#b45309' }}>
+                      -¥{audit.engineeringFee.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {(audit.memberAppItOpex ?? 0) > 0 && (
+                  <tr>
+                    <td>－ {lang === 'en' ? 'Member App IT OpEx' : '自有会员 App IT 运维费'}</td>
+                    <td style={{ color: '#0369a1' }}>
+                      -¥{audit.memberAppItOpex.toLocaleString()}
                     </td>
                   </tr>
                 )}
@@ -354,19 +448,34 @@ export function AuditPhase({
                     </td>
                   </tr>
                 )}
-                {audit.restaurantProfit > 0 && (
+                {(audit.fnbRevenue ?? 0) > 0 && (
                   <tr>
-                    <td>＋ {lang === 'en' ? 'Bistro Margin' : '西餐厅净赚'}</td>
+                    <td>＋ {lang === 'en' ? 'Bistro F&B Revenue' : '西餐厅营业额'}</td>
                     <td style={{ color: 'var(--lime-bright)' }}>
-                      +¥{audit.restaurantProfit.toLocaleString()}
+                      +¥{audit.fnbRevenue.toLocaleString()}
                     </td>
                   </tr>
                 )}
-                {audit.branchProfit > 0 && (
+                {(audit.fnbCost ?? 0) > 0 && (
                   <tr>
-                    <td>＋ {lang === 'en' ? 'Branch Dividend' : '分店分红'}</td>
-                    <td style={{ color: 'var(--lime-bright)' }}>
-                      +¥{audit.branchProfit.toLocaleString()}
+                    <td>
+                      － {lang === 'en'
+                        ? `Bistro Labor & Ingredients${(audit.fnbSpoilageLoss ?? 0) > 0 ? ` (incl. ¥${audit.fnbSpoilageLoss.toLocaleString()} spoilage)` : ''}`
+                        : `西餐厅人力与食材成本${(audit.fnbSpoilageLoss ?? 0) > 0 ? `（含报废 ¥${audit.fnbSpoilageLoss.toLocaleString()}）` : ''}`}
+                    </td>
+                    <td style={{ color: '#b45309' }}>
+                      -¥{audit.fnbCost.toLocaleString()}
+                    </td>
+                  </tr>
+                )}
+                {audit.branchProfit !== 0 && (
+                  <tr>
+                    <td>
+                      {audit.branchProfit >= 0 ? '＋' : '－'}{' '}
+                      {lang === 'en' ? 'Chain Branches (5d Settlement)' : '连锁分店 5 日汇算净利'}
+                    </td>
+                    <td style={{ color: audit.branchProfit >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
+                      {audit.branchProfit >= 0 ? '+' : '-'}¥{Math.abs(audit.branchProfit).toLocaleString()}
                     </td>
                   </tr>
                 )}
@@ -387,7 +496,7 @@ export function AuditPhase({
                             state.schedule[audit.day - 1]?.weather === 'extreme' ||
                             state.schedule[audit.day - 1]?.conditionId === 'weekday_rain' ||
                             state.activeMacroCycleId === 'corp_winter'
-                              ? ' (🌧️ 45%)'
+                              ? ' (🌧️ 50%)'
                               : ''
                           }`
                         : `桑拿 / SPA 独立营收${
@@ -395,7 +504,7 @@ export function AuditPhase({
                             state.schedule[audit.day - 1]?.weather === 'extreme' ||
                             state.schedule[audit.day - 1]?.conditionId === 'weekday_rain' ||
                             state.activeMacroCycleId === 'corp_winter'
-                              ? '（🌧️ 反周期 45%）'
+                              ? '（🌧️ 反周期 50%）'
                               : ''
                           }`}
                     </td>
@@ -484,7 +593,7 @@ export function AuditPhase({
         )}
       </article>
 
-      {/* Interactive Night Guest Reviews (supports Influencer +25% reply boost) */}
+      {/* Interactive Night Guest Reviews (+0.01★ good, +0.03★ neutral/bad) */}
       <div className="review-strip">
         <div className="card-row-between" style={{ marginBottom: '2px' }}>
           <span className="kicker">{pickText(UI_TEXT.nightReviewsTitle, lang)}</span>
@@ -496,6 +605,8 @@ export function AuditPhase({
         </div>
         {reviews.map((rev, idx) => {
           const replied = (state.repliedReviewIndices ?? []).includes(idx);
+          const gainBase = rev.tone === 'good' ? 0.01 : 0.03;
+          const replyGain = (Math.round(gainBase * persona.reviewReplyBonusMultiplier * 100) / 100).toFixed(2);
           return (
             <div key={idx} className={`review-row ${rev.tone}`} style={{ justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', gap: '7px', alignItems: 'flex-start' }}>
@@ -523,36 +634,70 @@ export function AuditPhase({
         })}
       </div>
 
-      {/* Facility Maintenance Bar */}
+      {/* Dynamic POMEC Engineering Maintenance Bar */}
       {canInvest && (
-        <div className="glass-card card-row-between" style={{ padding: '8px 11px' }}>
-          <div>
-            <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
-              {pickText(UI_TEXT.maintenanceTitle, lang)} ·{' '}
-              <span className="tabular" style={{ color: state.facilityCondition < 45 ? 'var(--coral)' : 'var(--lime-bright)' }}>
-                {Math.round(state.facilityCondition)}%
-              </span>
+        <div className="glass-card" style={{ padding: '8px 11px' }}>
+          <div className="card-row-between" style={{ gap: '8px' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                  {pickText(UI_TEXT.maintenanceTitle, lang)} ·{' '}
+                  <span className="tabular" style={{ color: state.facilityCondition < 45 ? 'var(--coral)' : 'var(--lime-bright)' }}>
+                    {Math.round(state.facilityCondition)}%
+                  </span>
+                </span>
+                <button
+                  id="toggle-pomec-breakdown-btn"
+                  type="button"
+                  className="preset-btn"
+                  style={{ minHeight: '20px', padding: '0 6px', fontSize: '10px' }}
+                  onClick={() => setShowPomecBreakdown((v) => !v)}
+                >
+                  {pickText(UI_TEXT.pomecBreakdownBtn, lang)}
+                </button>
+              </div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                {lang === 'en'
+                  ? `Restore +${repairPoints}% condition · Daily POMEC ¥${pomec.dailyFee.toLocaleString()}/d`
+                  : `保养恢复 +${repairPoints}% 新旧度 · 每日基础维保 ¥${pomec.dailyFee.toLocaleString()}/天`}
+              </div>
             </div>
-            <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              {lang === 'en'
-                ? `Restore +${MAINTENANCE_RESTORE}% condition cleanly`
-                : `保养恢复 +${MAINTENANCE_RESTORE}% 新旧度，防止设施老化扣口碑`}
-            </div>
+            <button
+              id="run-maintenance-btn"
+              type="button"
+              className="shop-buy-btn"
+              style={{ width: 'auto', padding: '0 10px' }}
+              disabled={!canMaintain}
+              onClick={onRunMaintenance}
+            >
+              {state.maintenanceUsedToday
+                ? pickText(UI_TEXT.maintenanceDone, lang)
+                : state.facilityCondition >= 99.5
+                  ? '100%'
+                  : `${pickText(UI_TEXT.maintenanceBtn, lang)} ¥${pomec.totalCost.toLocaleString()}`}
+            </button>
           </div>
-          <button
-            id="run-maintenance-btn"
-            type="button"
-            className="shop-buy-btn"
-            style={{ width: 'auto', padding: '0 10px' }}
-            disabled={!canMaintain}
-            onClick={onRunMaintenance}
-          >
-            {state.maintenanceUsedToday
-              ? pickText(UI_TEXT.maintenanceDone, lang)
-              : state.facilityCondition >= 99.5
-                ? '100%'
-                : `${pickText(UI_TEXT.maintenanceBtn, lang)} ¥${MAINTENANCE_COST.toLocaleString()}`}
-          </button>
+          {showPomecBreakdown && (
+            <div id="pomec-breakdown-panel" className="pomec-breakdown tabular">
+              <div>
+                {lang === 'en'
+                  ? `Managed Asset Base (Weighted): ¥${pomec.breakdown.weightedCapEx.toLocaleString()} (Rooms ¥${pomec.breakdown.roomUpgradeCapEx.toLocaleString()} + Expand/F&B ¥${pomec.breakdown.expansionCapEx.toLocaleString()} + Wellness ¥${pomec.breakdown.amenityCapEx.toLocaleString()}×1.3 + Heavy ¥${pomec.breakdown.heavyAssetCapEx.toLocaleString()}×0.8)`
+                  : `当前在管资产基数：加权 ¥${pomec.breakdown.weightedCapEx.toLocaleString()}（客房改造 ¥${pomec.breakdown.roomUpgradeCapEx.toLocaleString()} + 扩大经营 ¥${pomec.breakdown.expansionCapEx.toLocaleString()} + 康体配套 ¥${pomec.breakdown.amenityCapEx.toLocaleString()}×1.3 + 重资产 ¥${pomec.breakdown.heavyAssetCapEx.toLocaleString()}×0.8）`}
+              </div>
+              <div>
+                {lang === 'en'
+                  ? `Base Fee ¥${pomec.baseCost.toLocaleString()} + Asset Surcharge ¥${pomec.assetSurcharge.toLocaleString()} (${repairPoints} pts) · Branches & App IT excluded`
+                  : `基础养护费 ¥${pomec.baseCost.toLocaleString()} + 资产附加维保 ¥${pomec.assetSurcharge.toLocaleString()}（按 +${repairPoints} 点测算 · 连锁分店与 IT 独立核算不计入）`}
+              </div>
+              {pomec.breakdown.hasHighUpkeepAmenities && (
+                <div style={{ color: '#b45309', fontWeight: 700 }}>
+                  {lang === 'en'
+                    ? '💡 Wellness HVAC & pool equipment carry a higher 1.3× engineering multiplier.'
+                    : '💡 康体水电暖通设备养护系数较高（1.3× 权重）。'}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -581,23 +726,23 @@ export function AuditPhase({
         </div>
       )}
 
-      {/* 3/4-Tab Investment & Expansion Panel */}
+      {/* 6-Tab Investment & Operations Panel */}
       {canInvest && (
         <article className="glass-card">
           <div className="card-row-between" style={{ marginBottom: '8px' }}>
             <span className="kicker">
-              {lang === 'en' ? 'Growth & Upgrades' : '扩大规模 & 门店升级'}
+              {lang === 'en' ? 'Growth, Dining & Assets' : '扩张 · 配套 · 餐厅与资产'}
             </span>
             <span className="tabular" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--lime-bright)' }}>
               {pickText(UI_TEXT.cashLabel, lang)} ¥{state.cash.toLocaleString()}
             </span>
           </div>
 
-          <div className={`tab-bar ${state.isEndless ? 'cols-5' : 'cols-4'}`} style={{ marginBottom: '8px' }}>
+          <div className="tab-bar cols-6" style={{ marginBottom: '8px' }}>
             <button
               id="tab-scale"
               type="button"
-              className={`tab-btn ${currentTab === 'scale' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'scale' ? 'active' : ''}`}
               onClick={() => setActiveTab('scale')}
             >
               {lang === 'en' ? 'Scale' : '扩大规模'}
@@ -605,7 +750,7 @@ export function AuditPhase({
             <button
               id="tab-upgrades"
               type="button"
-              className={`tab-btn ${currentTab === 'upgrades' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'upgrades' ? 'active' : ''}`}
               onClick={() => setActiveTab('upgrades')}
             >
               {pickText(UI_TEXT.roomUpgradesTab, lang)}
@@ -613,36 +758,46 @@ export function AuditPhase({
             <button
               id="tab-amenities"
               type="button"
-              className={`tab-btn ${currentTab === 'amenities' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'amenities' ? 'active' : ''}`}
               onClick={() => setActiveTab('amenities')}
             >
               {pickText(UI_TEXT.amenitiesTab, lang)}
             </button>
             <button
+              id="tab-fnb"
+              type="button"
+              className={`tab-btn ${activeTab === 'fnb' ? 'active' : ''}`}
+              onClick={() => setActiveTab('fnb')}
+            >
+              {pickText(UI_TEXT.fnbTab, lang)}
+              {fnb.built ? ' ✓' : fnb.constructionDaysLeft > 0 ? ' ⏳' : ''}
+            </button>
+            <button
               id="tab-marketing"
               type="button"
-              className={`tab-btn ${currentTab === 'marketing' ? 'active' : ''}`}
+              className={`tab-btn ${activeTab === 'marketing' ? 'active' : ''}`}
               onClick={() => setActiveTab('marketing')}
             >
               {lang === 'en' ? 'Members' : '会员推广'}{state.marketingUsedToday ? ' ✓' : ''}
             </button>
-            {state.isEndless && (
-              <button
-                id="tab-heavy"
-                type="button"
-                className={`tab-btn ${currentTab === 'heavy' ? 'active' : ''}`}
-                onClick={() => setActiveTab('heavy')}
-              >
-                {pickText(UI_TEXT.heavyAssetsTab, lang)}
-              </button>
-            )}
+            <button
+              id="tab-heavy"
+              type="button"
+              className={`tab-btn ${activeTab === 'heavy' ? 'active' : ''}`}
+              onClick={() => setActiveTab('heavy')}
+            >
+              {pickText(UI_TEXT.heavyAssetsTab, lang)}
+            </button>
           </div>
 
-          {currentTab === 'scale' ? (
+          {activeTab === 'scale' ? (
             <div className="shop-grid">
               {EXPANSION_ORDER.map((id) => {
                 const offer = getNextExpansionOffer(state, id);
                 const disabled = offer.isMaxed || !offer.affordable || Boolean(offer.lockReason);
+                const pomecDelta = offer.isMaxed
+                  ? 0
+                  : estimateMaintenanceIncrease(offer.cost, MAINTENANCE_BALANCE.weights.expansion);
                 return (
                   <div key={offer.id} className={`shop-tile ${offer.isMaxed ? 'owned' : ''}`}>
                     <div>
@@ -657,6 +812,13 @@ export function AuditPhase({
                       <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '3px', lineHeight: 1.35 }}>
                         {lang === 'en' ? offer.benefitTextEn : offer.benefitText}
                       </div>
+                      {pomecDelta > 0 && (
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                          {lang === 'en'
+                            ? `Est. maintenance +¥${pomecDelta.toLocaleString()}/repair`
+                            : `预计增加工程养护成本 +¥${pomecDelta.toLocaleString()}/次`}
+                        </div>
+                      )}
                     </div>
                     <button
                       id={`expand-${offer.id}`}
@@ -678,13 +840,56 @@ export function AuditPhase({
                   </div>
                 );
               })}
+
+              {UPGRADE_LIST.map((upg) => {
+                const owned = state.ownedUpgrades.includes(upg.id);
+                const pomecDelta = owned
+                  ? 0
+                  : estimateMaintenanceIncrease(upg.cost, MAINTENANCE_BALANCE.weights.expansion);
+                return (
+                  <div key={upg.id} className={`shop-tile ${owned ? 'owned' : ''}`}>
+                    <div>
+                      <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                        ✨ {upg.nameI18n ? pickText(upg.nameI18n, lang) : upg.name}
+                      </div>
+                      <div style={{ fontSize: '11px', color: 'var(--lime)', marginTop: '3px', lineHeight: 1.35 }}>
+                        {upg.effectSummaryI18n ? pickText(upg.effectSummaryI18n, lang) : upg.effectSummary}
+                      </div>
+                      {pomecDelta > 0 && (
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                          {lang === 'en'
+                            ? `Est. maintenance +¥${pomecDelta.toLocaleString()}/repair`
+                            : `预计增加工程养护成本 +¥${pomecDelta.toLocaleString()}/次`}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      id={`buy-upgrade-${upg.id}`}
+                      type="button"
+                      className="shop-buy-btn"
+                      disabled={owned || state.cash < upg.cost}
+                      onClick={() => onBuyUpgrade(upg.id)}
+                    >
+                      {owned
+                        ? lang === 'en'
+                          ? 'Installed ✓'
+                          : '已配备 ✓'
+                        : `¥${upg.cost.toLocaleString()}`}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          ) : currentTab === 'upgrades' ? (
+          ) : activeTab === 'upgrades' ? (
             <div className="room-upgrade-stack">
               {ROOM_UPGRADE_LIST.map((cfg) => {
                 const prog = getRoomUpgradeProgress(state, cfg.id, totalRooms);
                 const completedPct = Math.min(100, (prog.completed / Math.max(1, totalRooms)) * 100);
                 const wipPct = Math.min(100 - completedPct, (prog.inProgress / Math.max(1, totalRooms)) * 100);
+                const pomecPer10 = estimateMaintenanceIncrease(
+                  cfg.costPerRoom * 10,
+                  MAINTENANCE_BALANCE.weights.roomUpgrade,
+                );
                 return (
                   <div key={cfg.id} className="room-upgrade-card">
                     <div className="card-row-between" style={{ gap: '6px' }}>
@@ -722,6 +927,12 @@ export function AuditPhase({
                         +¥{cfg.fairPriceBonusPerRoom}/{lang === 'en' ? 'rm' : '间'} {lang === 'en' ? 'fair rate' : '公允价'}
                         {cfg.vcReductionRatio > 0 ? ` · -${Math.round(cfg.vcReductionRatio * 100)}% VC` : ''}
                         {cfg.grantsNoiseImmunityAtHalf ? (lang === 'en' ? ' · Quiet ≥50%' : ' · 半数防噪') : ''}
+                        {' · '}
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {lang === 'en'
+                            ? `+¥${pomecPer10}/10R upkeep`
+                            : `预计增加养护 +¥${pomecPer10}/次(按10间)`}
+                        </span>
                       </span>
                       {prog.inProgress > 0 && (
                         <span style={{ color: '#b45309', fontWeight: 700 }} className="tabular">
@@ -764,7 +975,7 @@ export function AuditPhase({
                 );
               })}
             </div>
-          ) : currentTab === 'amenities' ? (
+          ) : activeTab === 'amenities' ? (
             <div className="amenities-stack">
               {/* Fitness Gym */}
               <div className={`amenity-card ${am.hasGym ? 'owned' : ''}`}>
@@ -777,14 +988,21 @@ export function AuditPhase({
                       OpEx ¥{AMENITY_CONFIG.gym.dailyOpex}/{lang === 'en' ? 'd' : '天'}
                     </span>
                     <span className="pill lime tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
-                      {lang === 'en' ? '4★ -¥50k' : '换牌-¥5万'}
+                      +¥{AMENITY_CONFIG.gym.fairPriceBonus} · 4★-¥50k
                     </span>
                   </div>
                 </div>
                 <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
                   {lang === 'en'
-                    ? 'Weekday biz demand +15% · Brand floor lowered to 3.8★ · -¥50k off 4-Star Repositioning.'
-                    : '工作日商旅需求 +15% · 口碑红线护盾降至 3.8★ · 抵扣四星换牌 ¥50,000。'}
+                    ? `Weekday biz +15%, Fair +¥${AMENITY_CONFIG.gym.fairPriceBonus}, floor 3.8★, -¥50k 4-Star discount.`
+                    : `工作日商旅需求 +15%、公允价 +¥${AMENITY_CONFIG.gym.fairPriceBonus}、口碑红线 3.8★，抵扣四星换牌 ¥50,000。`}
+                  {!am.hasGym && (
+                    <span style={{ color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>
+                      {lang === 'en'
+                        ? `Est. maintenance +¥${estimateMaintenanceIncrease(AMENITY_CONFIG.gym.capex, MAINTENANCE_BALANCE.weights.amenity)}/repair (1.3× HVAC weight)`
+                        : `预计增加工程养护成本 +¥${estimateMaintenanceIncrease(AMENITY_CONFIG.gym.capex, MAINTENANCE_BALANCE.weights.amenity)} / 次（康体 1.3×）`}
+                    </span>
+                  )}
                 </div>
                 <button
                   id="build-amenity-gym"
@@ -811,11 +1029,11 @@ export function AuditPhase({
                     {pickText(UI_TEXT.publicPassToggle, lang)}：
                     {am.gymPublicPass
                       ? lang === 'en'
-                        ? 'ON (+¥450/d · -0.015★/d)'
-                        : '已开启 (+¥450/天 · 口碑 -0.015★/天)'
+                        ? `ON (+¥${AMENITY_CONFIG.gym.publicPassRevenue}/d · -0.015★/d)`
+                        : `已开启 (+¥${AMENITY_CONFIG.gym.publicPassRevenue}/天 · 口碑 -0.015★/天)`
                       : lang === 'en'
-                        ? 'OFF (+¥450/d vs crowding)'
-                        : '已关闭 (开启 +¥450/天 · 客诉微增)'}
+                        ? `OFF (+¥${AMENITY_CONFIG.gym.publicPassRevenue}/d vs crowding)`
+                        : `已关闭 (开启 +¥${AMENITY_CONFIG.gym.publicPassRevenue}/天 · 客诉微增)`}
                   </button>
                 )}
               </div>
@@ -837,8 +1055,15 @@ export function AuditPhase({
                 </div>
                 <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
                   {lang === 'en'
-                    ? 'Direct guest upsell: 22% × ¥160 — surges to 45% conversion on Rain, Storm & Corp Winter!'
-                    : '独立二次消费：常规 22% × ¥160；🌧️ 雨天/台风/商旅寒冬转化暴涨至 45%！'}
+                    ? `Upsell: ${Math.round(AMENITY_CONFIG.spa.normalConversion * 100)}% × ¥${AMENITY_CONFIG.spa.spendPerGuest} — surges to ${Math.round(AMENITY_CONFIG.spa.counterCyclicalConversion * 100)}% on Rain, Storm & Corp Winter!`
+                    : `独立二次消费：常规 ${Math.round(AMENITY_CONFIG.spa.normalConversion * 100)}% × ¥${AMENITY_CONFIG.spa.spendPerGuest}；🌧️ 雨天/台风/寒冬暴涨至 ${Math.round(AMENITY_CONFIG.spa.counterCyclicalConversion * 100)}%！`}
+                  {!am.hasSpa && (
+                    <span style={{ color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>
+                      {lang === 'en'
+                        ? `Est. maintenance +¥${estimateMaintenanceIncrease(AMENITY_CONFIG.spa.capex, MAINTENANCE_BALANCE.weights.amenity)}/repair (1.3× HVAC weight)`
+                        : `预计增加工程养护成本 +¥${estimateMaintenanceIncrease(AMENITY_CONFIG.spa.capex, MAINTENANCE_BALANCE.weights.amenity)} / 次（康体 1.3×）`}
+                    </span>
+                  )}
                 </div>
                 <button
                   id="build-amenity-spa"
@@ -880,11 +1105,18 @@ export function AuditPhase({
                 <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
                   {am.poolTier === 'indoor_heated'
                     ? lang === 'en'
-                      ? 'All-weather +¥170 fair rate, +20% demand & +45% organic member growth (OpEx ¥3,400/d).'
-                      : '全天候生效：公允价 +¥170、需求 +20%、私域自然增长 +45%（日运维 ¥3,400）。'
+                      ? `All-weather +¥${AMENITY_CONFIG.poolIndoor.fairPriceBonus} fair, +20% demand & +45% member conv (OpEx ¥${AMENITY_CONFIG.poolIndoor.dailyOpex.toLocaleString()}/d).`
+                      : `全天候生效：公允价 +¥${AMENITY_CONFIG.poolIndoor.fairPriceBonus}、需求 +20%、私域自然增长 +45%（日运维 ¥${AMENITY_CONFIG.poolIndoor.dailyOpex.toLocaleString()}）。`
                     : lang === 'en'
-                      ? 'Outdoor (¥400k, ¥2.2k/d): +¥110 fair, sunny/wknd +25% (rain +0%) | Heated (¥750k, ¥3.4k/d): all-weather.'
-                      : '露天 ¥40万(运维¥2.2k/天)：+¥110公允价·晴天周末+25%(雨天无加成) | 恒温 ¥75万(运维¥3.4k/天)：全天候。'}
+                      ? `Outdoor (¥${(AMENITY_CONFIG.poolOutdoor.capex / 1000).toFixed(0)}k, ¥${AMENITY_CONFIG.poolOutdoor.dailyOpex}/d): +¥${AMENITY_CONFIG.poolOutdoor.fairPriceBonus} fair, sunny/wknd +25% | Heated (¥${(AMENITY_CONFIG.poolIndoor.capex / 1000).toFixed(0)}k, ¥${AMENITY_CONFIG.poolIndoor.dailyOpex}/d): all-weather.`
+                      : `露天 ¥${(AMENITY_CONFIG.poolOutdoor.capex / 10000).toFixed(0)}万(运维¥${AMENITY_CONFIG.poolOutdoor.dailyOpex}/天)：+¥${AMENITY_CONFIG.poolOutdoor.fairPriceBonus}公允价·晴天周末+25% | 恒温 ¥${(AMENITY_CONFIG.poolIndoor.capex / 10000).toFixed(0)}万(运维¥${AMENITY_CONFIG.poolIndoor.dailyOpex}/天)：全天候。`}
+                  {am.poolTier !== 'indoor_heated' && (
+                    <span style={{ color: 'var(--text-muted)', display: 'block', marginTop: '2px' }}>
+                      {lang === 'en'
+                        ? `Est. maintenance +¥${estimateMaintenanceIncrease(am.poolTier === 'outdoor' ? AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex : AMENITY_CONFIG.poolOutdoor.capex, MAINTENANCE_BALANCE.weights.amenity)}/repair (1.3× weight)`
+                        : `预计增加工程养护成本 +¥${estimateMaintenanceIncrease(am.poolTier === 'outdoor' ? AMENITY_CONFIG.poolIndoor.upgradeFromOutdoorCapex : AMENITY_CONFIG.poolOutdoor.capex, MAINTENANCE_BALANCE.weights.amenity)} / 次（1.3× 权重）`}
+                    </span>
+                  )}
                 </div>
 
                 {am.poolTier === 'none' ? (
@@ -896,7 +1128,9 @@ export function AuditPhase({
                       disabled={state.cash < AMENITY_CONFIG.poolOutdoor.capex}
                       onClick={() => onBuildAmenity('pool_outdoor')}
                     >
-                      {lang === 'en' ? 'Outdoor · ¥400,000' : '建露天池 · ¥400,000'}
+                      {lang === 'en'
+                        ? `Outdoor · ¥${AMENITY_CONFIG.poolOutdoor.capex.toLocaleString()}`
+                        : `建露天池 · ¥${AMENITY_CONFIG.poolOutdoor.capex.toLocaleString()}`}
                     </button>
                     <button
                       id="build-amenity-pool-indoor"
@@ -905,7 +1139,9 @@ export function AuditPhase({
                       disabled={state.cash < AMENITY_CONFIG.poolIndoor.capex}
                       onClick={() => onBuildAmenity('pool_indoor')}
                     >
-                      {lang === 'en' ? 'Indoor Heated · ¥750,000' : '建恒温池 · ¥750,000'}
+                      {lang === 'en'
+                        ? `Heated · ¥${AMENITY_CONFIG.poolIndoor.capex.toLocaleString()}`
+                        : `建恒温池 · ¥${AMENITY_CONFIG.poolIndoor.capex.toLocaleString()}`}
                     </button>
                   </div>
                 ) : am.poolTier === 'outdoor' ? (
@@ -926,27 +1162,264 @@ export function AuditPhase({
                   </button>
                 )}
 
-                {am.poolTier !== 'none' && (
+                {am.poolTier !== 'none' &&
+                  (() => {
+                    const passRev =
+                      am.poolTier === 'indoor_heated'
+                        ? AMENITY_CONFIG.poolIndoor.publicPassRevenue
+                        : AMENITY_CONFIG.poolOutdoor.publicPassRevenue;
+                    return (
+                      <button
+                        id="toggle-pool-pass-btn"
+                        type="button"
+                        className={`amenity-pass-btn ${am.poolPublicPass ? 'active' : ''}`}
+                        onClick={() => onToggleAmenityPublicPass('pool_public_pass')}
+                      >
+                        {pickText(UI_TEXT.publicPassToggle, lang)}：
+                        {am.poolPublicPass
+                          ? lang === 'en'
+                            ? `ON (+¥${passRev.toLocaleString()}/d · -0.015★/d)`
+                            : `已开启 (+¥${passRev.toLocaleString()}/天 · 口碑 -0.015★/天)`
+                          : lang === 'en'
+                            ? `OFF (+¥${passRev.toLocaleString()}/d vs crowding)`
+                            : `已关闭 (开启 +¥${passRev.toLocaleString()}/天 · 客诉微增)`}
+                      </button>
+                    );
+                  })()}
+              </div>
+            </div>
+          ) : activeTab === 'fnb' ? (
+            <div className="fnb-stack">
+              {!fnb.built && fnb.constructionDaysLeft <= 0 ? (
+                <div className="heavy-asset-card">
+                  <div>
+                    <div className="card-row-between" style={{ marginBottom: '4px' }}>
+                      <span style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                        🍽️ {lang === 'en' ? 'Build Hotel Restaurant (F&B)' : '筹建酒店精品西餐厅（独立运营）'}
+                      </span>
+                      <span className="pill amber tabular">
+                        ¥{FNB_CONFIG.buildCapEx.toLocaleString()} · {FNB_CONFIG.buildDays}d
+                      </span>
+                    </div>
+                    <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                      {lang === 'en'
+                        ? '3-day build unlocks 3 F&B positioning modes, Fresh vs Premade sourcing, Celebrity Chef, and Room+Dining bundles that lift TRevPAR.'
+                        : '装修 3 天后解锁 3 种餐饮定位、冷链现做 vs 预制菜博弈、明星主厨与房餐联动套餐，全面抬升酒店 TRevPAR。'}
+                    </p>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      {lang === 'en'
+                        ? `Est. maintenance +¥${estimateMaintenanceIncrease(FNB_CONFIG.buildCapEx, MAINTENANCE_BALANCE.weights.expansion)}/repair`
+                        : `预计增加工程养护成本 +¥${estimateMaintenanceIncrease(FNB_CONFIG.buildCapEx, MAINTENANCE_BALANCE.weights.expansion)} / 次`}
+                    </div>
+                  </div>
                   <button
-                    id="toggle-pool-pass-btn"
+                    id="build-fnb-btn"
                     type="button"
-                    className={`amenity-pass-btn ${am.poolPublicPass ? 'active' : ''}`}
-                    onClick={() => onToggleAmenityPublicPass('pool_public_pass')}
+                    className="shop-buy-btn"
+                    disabled={state.cash < FNB_CONFIG.buildCapEx}
+                    onClick={onBuildFnbRestaurant}
                   >
-                    {pickText(UI_TEXT.publicPassToggle, lang)}：
-                    {am.poolPublicPass
+                    {lang === 'en'
+                      ? `Construct Restaurant · ¥${FNB_CONFIG.buildCapEx.toLocaleString()}`
+                      : `开工筹建西餐厅 · ¥${FNB_CONFIG.buildCapEx.toLocaleString()}`}
+                  </button>
+                </div>
+              ) : fnb.constructionDaysLeft > 0 ? (
+                <div className="heavy-asset-card">
+                  <div className="card-row-between">
+                    <span style={{ fontSize: '12.5px', fontWeight: 800 }}>
+                      🛠️ {lang === 'en' ? 'Restaurant Under Construction' : '西餐厅装修改造施工中'}
+                    </span>
+                    <span className="pill amber tabular">
+                      {lang === 'en'
+                        ? `${fnb.constructionDaysLeft}d remaining`
+                        : `剩余 ${fnb.constructionDaysLeft} 天完工`}
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)' }}>
+                    {lang === 'en'
+                      ? 'Kitchen equipment & dining hall finishes are being installed. Opens automatically upon completion.'
+                      : '正在安装后厨冷链设备与前厅软装，完工当日清晨将自动发公告并开放运营策略面板。'}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {/* F&B Metrics Strip */}
+                  <div className="promo-limit-bar tabular" style={{ marginBottom: 0 }}>
+                    <span>
+                      📊 {pickText(UI_TEXT.trevparLabel, lang)}：<strong>¥{trevPAR}</strong>
+                    </span>
+                    <span>
+                      🍽️ {lang === 'en' ? 'F&B Net' : '餐饮净利'}：
+                      <strong style={{ color: fnbNetProfit >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
+                        {fnbNetProfit >= 0 ? '+' : ''}¥{fnbNetProfit.toLocaleString()}
+                      </strong>
+                    </span>
+                    {(audit.fnbSpoilageLoss ?? 0) > 0 && (
+                      <span className="pill coral" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                        🥬 {lang === 'en' ? 'Spoiled' : '报废'} -¥{audit.fnbSpoilageLoss.toLocaleString()}
+                      </span>
+                    )}
+                    {fnb.hasGourmetAward && (
+                      <span className="pill gold-owner" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                        🏅 {lang === 'en' ? 'Must-Eat Award (+¥75)' : '必吃榜推荐 (+¥75)'}
+                      </span>
+                    )}
+                    {fnb.ingredientMode === 'premade' && fnb.premadeRisk >= 24 && (
+                      <span className="pill coral" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                        ⚠️ {lang === 'en' ? `Premade PR Risk ${fnb.premadeRisk}%` : `预制菜舆情风险 ${fnb.premadeRisk}%`}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Lever 1: Positioning */}
+                  <div>
+                    <div className="kicker" style={{ marginBottom: '4px' }}>
+                      1. {lang === 'en' ? 'Dining Positioning' : '餐饮定位（随时切换）'}
+                    </div>
+                    <div className="fnb-group-grid">
+                      {FNB_POSITIONING_LIST.map((pos) => (
+                        <button
+                          key={pos.id}
+                          id={`fnb-pos-${pos.id}`}
+                          type="button"
+                          className={`fnb-option-btn ${fnb.positioning === pos.id ? 'active' : ''}`}
+                          onClick={() => onSetFnbConfig({ positioning: pos.id })}
+                        >
+                          <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>
+                            {pickText(pos.name, lang)}
+                          </span>
+                          <span style={{ fontSize: '10px', lineHeight: 1.3 }}>{pickText(pos.desc, lang)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Lever 2: Ingredients */}
+                  <div>
+                    <div className="kicker" style={{ marginBottom: '4px' }}>
+                      2. {lang === 'en' ? 'Sourcing Strategy' : '食材供应博弈'}
+                    </div>
+                    <div className="fnb-two-grid">
+                      {FNB_INGREDIENT_LIST.map((ing) => (
+                        <button
+                          key={ing.id}
+                          id={`fnb-ing-${ing.id}`}
+                          type="button"
+                          className={`fnb-option-btn ${fnb.ingredientMode === ing.id ? 'active' : ''}`}
+                          onClick={() => onSetFnbConfig({ ingredientMode: ing.id })}
+                        >
+                          <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>
+                            {pickText(ing.name, lang)}
+                          </span>
+                          <span style={{ fontSize: '10px', lineHeight: 1.3 }}>{pickText(ing.desc, lang)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Lever 3: Chef Tier */}
+                  <div>
+                    <div className="kicker" style={{ marginBottom: '4px' }}>
+                      3. {lang === 'en' ? 'Kitchen Team' : '主厨班底配置'}
+                    </div>
+                    <div className="fnb-two-grid">
+                      {FNB_CHEF_LIST.map((chef) => (
+                        <button
+                          key={chef.id}
+                          id={`fnb-chef-${chef.id}`}
+                          type="button"
+                          className={`fnb-option-btn ${fnb.chefTier === chef.id ? 'active' : ''}`}
+                          onClick={() => onSetFnbConfig({ chefTier: chef.id })}
+                        >
+                          <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>
+                            {pickText(chef.name, lang)}
+                          </span>
+                          <span style={{ fontSize: '10px', lineHeight: 1.3 }}>{pickText(chef.desc, lang)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    id="fnb-bundle-toggle-btn"
+                    type="button"
+                    className={`amenity-pass-btn ${fnb.bundleWithRooms ? 'active' : ''}`}
+                    onClick={() => onSetFnbConfig({ bundleWithRooms: !fnb.bundleWithRooms })}
+                  >
+                    {lang === 'en'
+                      ? `🎁 Complimentary Breakfast / High Tea Bundle: ${fnb.bundleWithRooms ? 'ON (+18% off-peak room demand · deducts kitchen food cost)' : 'OFF'}`
+                      : `🎁 房餐联动【住店含双早 / 赠双人下午茶】：${fnb.bundleWithRooms ? '已开启（平日/淡季客房需求 +18% · 扣餐厅食材成本）' : '已关闭'}`}
+                  </button>
+                </>
+              )}
+            </div>
+          ) : activeTab === 'marketing' ? (
+            <div>
+              {/* Paid Member App R&D Gate Card */}
+              <div id="audit-member-app-card" className="member-app-card">
+                <div className="card-row-between" style={{ gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#1d4ed8' }}>
+                    📱 {pickText(UI_TEXT.memberAppTitle, lang)}
+                  </span>
+                  <span className={`pill ${appState.tier === 'v2_native' ? 'lime' : appState.tier === 'v1_lite' ? 'cyan' : 'amber'} tabular`} style={{ fontSize: '10px' }}>
+                    {appState.tier === 'v2_native'
                       ? lang === 'en'
-                        ? 'ON (+¥1,600/d · -0.015★/d)'
-                        : '已开启 (+¥1,600/天 · 口碑 -0.015★/天)'
-                      : lang === 'en'
-                        ? 'OFF (+¥1,600/d vs crowding)'
-                        : '已关闭 (开启 +¥1,600/天 · 客诉微增)'}
+                        ? `V2 Native · IT ¥${MEMBER_APP_CONFIG.v2_native.dailyItOpex}/d`
+                        : `V2 独立 App · 日运维 ¥${MEMBER_APP_CONFIG.v2_native.dailyItOpex}`
+                      : appState.tier === 'v1_lite'
+                        ? lang === 'en'
+                          ? `V1 Lite (Cap 120) · IT ¥${MEMBER_APP_CONFIG.v1_lite.dailyItOpex}/d`
+                          : `V1 小程序 (上限120) · 日运维 ¥${MEMBER_APP_CONFIG.v1_lite.dailyItOpex}`
+                        : lang === 'en'
+                          ? `Locked (${appState.pendingInitialMembers} queued fans)`
+                          : `未开发（待导入 ${appState.pendingInitialMembers} 粉丝）`}
+                  </span>
+                </div>
+
+                <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                  {appState.devInProgress
+                    ? lang === 'en'
+                      ? `🚧 Developing ${appState.devInProgress.targetTier === 'v2_native' ? 'Native Brand App' : 'Lite Loyalty App'} — ${appState.devInProgress.daysLeft} day(s) remaining.`
+                      : `🚧 正在研发【${appState.devInProgress.targetTier === 'v2_native' ? '自研独立品牌 App' : '基础会员小程序'}】，还剩 ${appState.devInProgress.daysLeft} 天正式上线！`
+                    : appState.tier === 'none'
+                      ? lang === 'en'
+                        ? `Pay ¥${v1Cost.toLocaleString()} (2d build${state.personaId === 'influencer' ? ' · 50% Influencer discount' : ''}) to unlock member bookings & campaigns.`
+                        : `花费 ¥${v1Cost.toLocaleString()} 研发（2 天上线${state.personaId === 'influencer' ? ' · 网红人设享 5 折' : ''}），方可使用会员配额与限次招募。`
+                      : appState.tier === 'v1_lite'
+                        ? lang === 'en'
+                          ? `Upgrade to Native V2 (¥${v2Cost.toLocaleString()}, 5d): uncapped pool, +40% signup conv, ¥10/room perks & +8% mature branch traffic!`
+                          : `升级【自研独立 App】仅需补差价 ¥${v2Cost.toLocaleString()}（5 天）：解除 120 人上限、转化 +40%、礼遇降至 ¥10/间、成熟分店 +8% 客流！`
+                        : lang === 'en'
+                          ? 'Native Loyalty V2 active: Uncapped pool, +40% signup conversion, ¥10/room perks & +8% cross-store traffic.'
+                          : '独立品牌会员体系已全面上线：无限会员池 · +40% 转化率 · ¥10/间礼遇 · +8% 分店导流！'}
+                </div>
+
+                {!appState.devInProgress && appState.tier === 'none' && (
+                  <button
+                    id="build-member-app-v1-btn"
+                    type="button"
+                    className="shop-buy-btn"
+                    disabled={state.cash < v1Cost}
+                    onClick={() => onStartMemberAppDev('v1_lite')}
+                  >
+                    {pickText(UI_TEXT.memberAppBuildV1Btn, lang)} · ¥{v1Cost.toLocaleString()} (2d)
+                  </button>
+                )}
+
+                {!appState.devInProgress && appState.tier === 'v1_lite' && (
+                  <button
+                    id="upgrade-member-app-v2-btn"
+                    type="button"
+                    className="shop-buy-btn"
+                    disabled={state.cash < v2Cost}
+                    onClick={() => onStartMemberAppDev('v2_native')}
+                  >
+                    {pickText(UI_TEXT.memberAppUpgradeV2Btn, lang)} · ¥{v2Cost.toLocaleString()} (5d)
                   </button>
                 )}
               </div>
-            </div>
-          ) : currentTab === 'marketing' ? (
-            <div>
+
               <div className="promo-limit-bar tabular">
                 <span>
                   🎁 {pickText(UI_TEXT.memberPointsLabel, lang)}：
@@ -972,15 +1445,19 @@ export function AuditPhase({
                     ? lang === 'en'
                       ? 'Active ✓'
                       : '今日已投 ✓'
-                    : promo.reason === 'cooldown'
+                    : promo.reason === 'app_locked'
                       ? lang === 'en'
-                        ? `CD ${promo.cooldownLeft}d`
-                        : `冷却 ${promo.cooldownLeft}天`
-                      : promo.reason === 'quarter_limit'
+                        ? 'Need V1 App'
+                        : '需先研App'
+                      : promo.reason === 'cooldown'
                         ? lang === 'en'
-                          ? `Cap ${promo.quarterUsed}/${promo.quarterLimit}`
-                          : `本季上限 ${promo.quarterUsed}/${promo.quarterLimit}`
-                        : `¥${promo.cost.toLocaleString()}`;
+                          ? `CD ${promo.cooldownLeft}d`
+                          : `冷却 ${promo.cooldownLeft}天`
+                        : promo.reason === 'quarter_limit'
+                          ? lang === 'en'
+                            ? `Cap ${promo.quarterUsed}/${promo.quarterLimit}`
+                            : `本季上限 ${promo.quarterUsed}/${promo.quarterLimit}`
+                          : `¥${promo.cost.toLocaleString()}`;
                   return (
                     <div key={act.id} className={`shop-tile ${usedThis ? 'owned' : ''}`}>
                       <div>
@@ -1006,100 +1483,310 @@ export function AuditPhase({
               </div>
             </div>
           ) : (
-            <div className="heavy-assets-grid">
-              {/* Project A: 4-Star Brand Repositioning */}
-              <div className={`heavy-asset-card ${state.hasStarRepositioning ? 'owned' : ''}`}>
-                <div>
-                  <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
-                    <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                      🌟 {lang === 'en' ? '4-Star Repositioning' : '四星级换牌全面翻新'}
-                    </span>
-                    <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
-                      {!state.hasStarRepositioning && am.hasGym && (
-                        <span className="pill lime tabular" style={{ fontSize: '9.5px', padding: '1px 5px' }}>
-                          🏋️ -¥50k
+            <div className="branch-stack">
+              {/* Endless V2 Heavy Assets (Q2+ Only) */}
+              {state.isEndless && (
+                <div className="heavy-assets-grid">
+                  {/* Project A: 4-Star Brand Repositioning */}
+                  <div className={`heavy-asset-card ${state.hasStarRepositioning ? 'owned' : ''}`}>
+                    <div>
+                      <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                          🌟 {lang === 'en' ? '4-Star Repositioning' : '四星级换牌全面翻新'}
                         </span>
+                        <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
+                          {!state.hasStarRepositioning && am.hasGym && (
+                            <span className="pill lime tabular" style={{ fontSize: '9.5px', padding: '1px 5px' }}>
+                              🏋️ -¥50k
+                            </span>
+                          )}
+                          <span className={`pill ${state.hasStarRepositioning ? 'lime' : starDecay > 0 ? 'coral' : 'amber'}`}>
+                            {state.hasStarRepositioning
+                              ? lang === 'en'
+                                ? 'Done'
+                                : '已翻新'
+                              : starDecay > 0
+                                ? `-${Math.round(starDecay * 100)}%`
+                                : lang === 'en'
+                                  ? 'Urgent'
+                                  : '待升级'}
+                          </span>
+                        </div>
+                      </div>
+                      <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                        {lang === 'en'
+                          ? 'Halts aging decay (-15%/10d), restores 100% condition, +¥180 fair rate (uncapped), +15% demand & +¥360k Owner Val.'
+                          : '止损客流衰减，设施回满 100%，公允房价净享 +¥180（免软上限折损）、需求 +15% 并计入 +¥36万身价！'}
+                      </p>
+                      {!state.hasStarRepositioning && (
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                          {lang === 'en'
+                            ? `Scale price ¥${starBaseScaled.toLocaleString()} · Est. maintenance +¥${estimateMaintenanceIncrease(starCost, MAINTENANCE_BALANCE.weights.heavyAsset)}/repair`
+                            : `当前规模价 ¥${starBaseScaled.toLocaleString()} · 预计增加工程养护 +¥${estimateMaintenanceIncrease(starCost, MAINTENANCE_BALANCE.weights.heavyAsset)} / 次`}
+                        </div>
                       )}
-                      <span className={`pill ${state.hasStarRepositioning ? 'lime' : starDecay > 0 ? 'coral' : 'amber'}`}>
-                        {state.hasStarRepositioning
-                          ? lang === 'en'
-                            ? 'Done'
-                            : '已翻新'
-                          : starDecay > 0
-                            ? `-${Math.round(starDecay * 100)}%`
-                            : lang === 'en'
-                              ? 'Urgent'
-                              : '待升级'}
-                      </span>
                     </div>
+                    <button
+                      id="buy-star-repositioning-btn"
+                      type="button"
+                      className="shop-buy-btn"
+                      disabled={state.hasStarRepositioning || state.cash < starCost}
+                      onClick={onBuyStarRepositioning}
+                    >
+                      {state.hasStarRepositioning
+                        ? lang === 'en'
+                          ? 'Completed ✓'
+                          : '已换牌 ✓'
+                        : `¥${starCost.toLocaleString()}`}
+                    </button>
                   </div>
-                  <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                    {lang === 'en'
-                      ? 'Halts aging decay (-15%/10d), restores 100% condition, +¥180 fair rate, +15% demand & +¥360k Owner Val.'
-                      : '止损客流衰减，设施回满 100%，公允房价 +¥180、需求 +15%，并计入 +¥36万老板身价！'}
-                  </p>
-                </div>
-                <button
-                  id="buy-star-repositioning-btn"
-                  type="button"
-                  className="shop-buy-btn"
-                  disabled={state.hasStarRepositioning || state.cash < starCost}
-                  onClick={onBuyStarRepositioning}
-                >
-                  {state.hasStarRepositioning
-                    ? lang === 'en'
-                      ? 'Completed ✓'
-                      : '已换牌 ✓'
-                    : `¥${starCost.toLocaleString()}`}
-                </button>
-              </div>
 
-              {/* Project B: Mortgage Annex Acquisition */}
-              <div className={`heavy-asset-card ${state.hasAnnexAcquired ? 'owned' : ''}`}>
-                <div>
-                  <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
-                    <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
-                      🏗️ {lang === 'en' ? 'Annex Mortgage (+20R)' : '按揭并购副楼 (+20间)'}
-                    </span>
-                    <span className="pill cyan tabular">
+                  {/* Project B: Mortgage Annex Acquisition */}
+                  <div className={`heavy-asset-card ${state.hasAnnexAcquired ? 'owned' : ''}`}>
+                    <div>
+                      <div className="card-row-between" style={{ gap: '4px', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '12.5px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                          🏗️ {lang === 'en' ? 'Annex Mortgage (+20R)' : '按揭并购副楼 (+20间)'}
+                        </span>
+                        <span className="pill cyan tabular">
+                          {state.hasAnnexAcquired
+                            ? `${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount}`
+                            : `¥${Math.round((ENDLESS_V2_BALANCE.annexDownPayment + ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentAmount) / 1000)}k`}
+                        </span>
+                      </div>
+                      <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                        {state.hasAnnexAcquired
+                          ? lang === 'en'
+                            ? state.annexDebtRemaining > 0
+                              ? `Remaining debt ¥${state.annexDebtRemaining.toLocaleString()} (¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d)`
+                              : `All ${ENDLESS_V2_BALANCE.annexInstallmentCount} mortgage installments paid off!`
+                            : state.annexDebtRemaining > 0
+                              ? `待还按揭 ¥${state.annexDebtRemaining.toLocaleString()}（每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} · 每期计入身价）`
+                              : `${ENDLESS_V2_BALANCE.annexInstallmentCount} 期按揭已全部还清！+20 间净资产归属门店。`
+                          : lang === 'en'
+                            ? `Down ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} + ${ENDLESS_V2_BALANCE.annexInstallmentCount}×¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d (+20 rooms).`
+                            : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} + ${ENDLESS_V2_BALANCE.annexInstallmentCount} 期每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()}（合计本息 ¥${(ENDLESS_V2_BALANCE.annexDownPayment + ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentAmount).toLocaleString()}）。`}
+                      </p>
+                      {!state.hasAnnexAcquired && (
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                          {lang === 'en'
+                            ? `Est. maintenance +¥${estimateMaintenanceIncrease(ENDLESS_V2_BALANCE.annexTotalPrice, MAINTENANCE_BALANCE.weights.heavyAsset)}/repair (0.8× weight)`
+                            : `预计增加工程养护成本 +¥${estimateMaintenanceIncrease(ENDLESS_V2_BALANCE.annexTotalPrice, MAINTENANCE_BALANCE.weights.heavyAsset)} / 次`}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      id="acquire-annex-btn"
+                      type="button"
+                      className="shop-buy-btn"
+                      disabled={state.hasAnnexAcquired || state.cash < ENDLESS_V2_BALANCE.annexDownPayment}
+                      onClick={onAcquireAnnex}
+                    >
                       {state.hasAnnexAcquired
-                        ? `${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount}`
-                        : `¥${Math.round((ENDLESS_V2_BALANCE.annexDownPayment + ENDLESS_V2_BALANCE.annexInstallmentCount * ENDLESS_V2_BALANCE.annexInstallmentAmount) / 1000)}k`}
-                    </span>
-                  </div>
-                  <p style={{ margin: 0, fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                    {state.hasAnnexAcquired
-                      ? lang === 'en'
                         ? state.annexDebtRemaining > 0
-                          ? `Remaining debt ¥${state.annexDebtRemaining.toLocaleString()} (¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d) · Equity builds Owner Val`
-                          : 'All 5 mortgage installments paid off! +20 rooms owned debt-free.'
-                        : state.annexDebtRemaining > 0
-                          ? `待还按揭 ¥${state.annexDebtRemaining.toLocaleString()}（每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} · 每期计入身价）`
-                          : '5 期按揭已全部还清！+20 间净资产归属门店。'
-                      : lang === 'en'
-                        ? `Pay ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} down + 5×¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()} / ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays}d mortgage. +20 rooms & equity builds Owner Val.`
-                        : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()} + 5 期每 ${ENDLESS_V2_BALANCE.annexInstallmentIntervalDays} 天扣 ¥${ENDLESS_V2_BALANCE.annexInstallmentAmount.toLocaleString()}，扩充 20 间房，首付及还贷同步计入老板身价！`}
-                  </p>
+                          ? lang === 'en'
+                            ? `Repaying (${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount})`
+                            : `还贷中 (${state.annexInstallmentsPaid}/${ENDLESS_V2_BALANCE.annexInstallmentCount})`
+                          : lang === 'en'
+                            ? 'Debt Free ✓'
+                            : '已还清 ✓'
+                        : lang === 'en'
+                          ? `Down ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`
+                          : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`}
+                    </button>
+                  </div>
                 </div>
-                <button
-                  id="acquire-annex-btn"
-                  type="button"
-                  className="shop-buy-btn"
-                  disabled={state.hasAnnexAcquired || state.cash < ENDLESS_V2_BALANCE.annexDownPayment}
-                  onClick={onAcquireAnnex}
-                >
-                  {state.hasAnnexAcquired
-                    ? state.annexDebtRemaining > 0
-                      ? lang === 'en'
-                        ? `Repaying (${state.annexInstallmentsPaid}/5)`
-                        : `还贷中 (${state.annexInstallmentsPaid}/5)`
-                      : lang === 'en'
-                        ? 'Debt Free ✓'
-                        : '已还清 ✓'
-                    : lang === 'en'
-                      ? `Down ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`
-                      : `首付 ¥${ENDLESS_V2_BALANCE.annexDownPayment.toLocaleString()}`}
-                </button>
+              )}
+
+              {/* Owned Chain Branch Portfolio */}
+              <div>
+                <div className="card-row-between" style={{ marginBottom: '5px' }}>
+                  <span className="kicker">
+                    🏢 {lang === 'en' ? 'Chain Branch Portfolio (5d Settlement)' : '连锁分店管理（独立核算 · 每 5 日汇总入账）'}
+                  </span>
+                  <span className="pill cyan tabular" style={{ fontSize: '10px' }}>
+                    {branches.length}/{BRANCH_CONFIG.maxBranches}
+                  </span>
+                </div>
+
+                {branches.length > 0 && (
+                  <div className="branch-stack" style={{ marginBottom: '8px' }}>
+                    {branches.map((b) => {
+                      const quote = getBranchExpansionQuote(b);
+                      const isBleeding = b.consecutiveLossDays >= 5 || b.cumulativeNetProfit <= -50000;
+                      const pct = Math.min(100, (b.currentRooms / Math.max(1, b.maxRooms)) * 100);
+                      return (
+                        <div key={b.id} id={`branch-card-${b.id}`} className={`branch-card ${isBleeding ? 'bleeding' : ''}`}>
+                          <div className="card-row-between" style={{ gap: '4px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                              {pickText(b.name, lang)}{' '}
+                              <span style={{ fontSize: '10.5px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                                ({Math.round(b.equityRatio * 100)}% {lang === 'en' ? 'equity' : '持股'})
+                              </span>
+                            </span>
+                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                              <span className="pill tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                                {b.rating.toFixed(1)}★
+                              </span>
+                              {b.rampUpDaysLeft > 0 ? (
+                                <span className="pill amber tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                                  {lang === 'en' ? `Ramp ${b.rampUpDaysLeft}d` : `爬坡 ${b.rampUpDaysLeft}d`}
+                                </span>
+                              ) : (
+                                <span className="pill lime" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                                  {lang === 'en' ? 'Mature' : '成熟店'}
+                                </span>
+                              )}
+                              {b.activeBlackSwan && (
+                                <span className="pill coral" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                                  ⚠️ {pickText(b.activeBlackSwan.name, lang)} ({b.activeBlackSwan.remainingDays}d)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="card-row-between tabular" style={{ fontSize: '10.5px', color: 'var(--text-secondary)' }}>
+                            <span>
+                              {b.currentRooms}/{b.maxRooms} {lang === 'en' ? 'Rooms' : '间房'} · FC ¥{b.baseDailyFC.toLocaleString()}/d
+                            </span>
+                            <span>
+                              {lang === 'en' ? '5d Sum' : '近5日'}:{' '}
+                              <strong style={{ color: b.last5dProfitSummary >= 0 ? 'var(--lime-bright)' : 'var(--coral)' }}>
+                                {b.last5dProfitSummary >= 0 ? '+' : ''}¥{b.last5dProfitSummary.toLocaleString()}
+                              </strong>
+                              {b.remainingLoanDebt > 0 ? ` · 贷 ¥${b.remainingLoanDebt.toLocaleString()}` : ''}
+                            </span>
+                          </div>
+
+                          <div className="room-progress-track">
+                            <div className="room-progress-fill" style={{ width: `${pct}%` }} />
+                          </div>
+
+                          <div className="branch-select-row">
+                            <select
+                              aria-label={lang === 'en' ? 'Branch Manager Style' : '委派店长风格'}
+                              className="branch-select"
+                              value={b.managerStyle}
+                              onChange={(e) =>
+                                onUpdateBranchSettings(b.id, {
+                                  managerStyle: e.target.value as BranchManagerStyle,
+                                })
+                              }
+                            >
+                              {(Object.keys(BRANCH_MANAGER_STYLES) as BranchManagerStyle[]).map((st) => (
+                                <option key={st} value={st}>
+                                  {pickText(BRANCH_MANAGER_STYLES[st].name, lang)}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label={lang === 'en' ? 'Branch Directive' : '经营指令'}
+                              className="branch-select"
+                              value={b.directive}
+                              onChange={(e) =>
+                                onUpdateBranchSettings(b.id, {
+                                  directive: e.target.value as BranchDirective,
+                                })
+                              }
+                            >
+                              {(Object.keys(BRANCH_DIRECTIVES) as BranchDirective[]).map((dr) => (
+                                <option key={dr} value={dr}>
+                                  {pickText(BRANCH_DIRECTIVES[dr].name, lang)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <button
+                            id={`expand-branch-${b.id}`}
+                            type="button"
+                            className="shop-buy-btn"
+                            disabled={!quote.canExpand || state.cash < quote.playerCost}
+                            onClick={() => onStartBranchExpansion(b.id)}
+                          >
+                            {b.expansionInProgress
+                              ? lang === 'en'
+                                ? `Expanding +${b.expansionInProgress.addedRooms}R (${b.expansionInProgress.daysLeft}d left · -15% demand)`
+                                : `扩房施工中 +${b.expansionInProgress.addedRooms}间 (剩 ${b.expansionInProgress.daysLeft}天 · 需求-15%)`
+                              : quote.reason === 'max_rooms'
+                                ? lang === 'en'
+                                  ? `Max ${b.maxRooms} Rooms ✓`
+                                  : `已达上限 ${b.maxRooms} 间 ✓`
+                                : lang === 'en'
+                                  ? `Expand +${quote.addedRooms}R · ¥${quote.playerCost.toLocaleString()} (3d, FC +¥${quote.extraDailyFc}/d)`
+                                  : `扩建 +${quote.addedRooms}间 · ¥${quote.playerCost.toLocaleString()}（施工3天-15% · 完工日固成+¥${quote.extraDailyFc}）`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Acquire New Branch Targets */}
+                <div className="kicker" style={{ marginBottom: '5px' }}>
+                  {lang === 'en' ? 'New Branch Expansion Targets (Choose Financing)' : '待收购新开连锁分店（3 种重资产融资方案）'}
+                </div>
+                <div className="branch-stack">
+                  {BRANCH_TARGETS.filter((t) => !branches.some((b) => b.targetId === t.id)).map((t) => {
+                    const down40 = Math.round(t.price * BRANCH_CONFIG.bankLoanDownRatio);
+                    const jv51 = Math.round(t.price * BRANCH_CONFIG.jvEquityRatio);
+                    return (
+                      <div key={t.id} className="branch-card">
+                        <div className="card-row-between" style={{ gap: '6px' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--text-primary)' }}>
+                            {t.icon} {pickText(t.name, lang)}
+                          </span>
+                          <span className="pill cyan tabular" style={{ fontSize: '10px', padding: '1px 5px' }}>
+                            ¥{t.price.toLocaleString()} · {t.initialRooms}→{t.maxRooms}R
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                          {pickText(t.tagline, lang)} ·{' '}
+                          <span style={{ color: '#b45309' }}>
+                            {lang === 'en'
+                              ? `15d ramp-up loss · ADR ¥${t.baseFairRate} · FC ¥${t.baseDailyFC}/d`
+                              : `新店含 15 天爬坡亏损期 · 锚定 ¥${t.baseFairRate} · 日固定 ¥${t.baseDailyFC.toLocaleString()}`}
+                          </span>
+                        </div>
+                        <div className="branch-finance-grid">
+                          <button
+                            id={`open-branch-${t.id}-full`}
+                            type="button"
+                            className="shop-buy-btn"
+                            disabled={!canOpenMoreBranches || state.cash < t.price}
+                            onClick={() => onOpenBranch(t.id, 'full_cash')}
+                          >
+                            {lang === 'en'
+                              ? `Full 100% · ¥${(t.price / 10000).toFixed(0)}w`
+                              : `全款独资 · ¥${(t.price / 10000).toFixed(1)}万`}
+                          </button>
+                          <button
+                            id={`open-branch-${t.id}-loan`}
+                            type="button"
+                            className="shop-buy-btn"
+                            disabled={!canOpenMoreBranches || state.cash < down40}
+                            onClick={() => onOpenBranch(t.id, 'bank_loan')}
+                          >
+                            {lang === 'en'
+                              ? `Loan 40% · ¥${(down40 / 10000).toFixed(0)}w`
+                              : `首付40%按揭 · ¥${(down40 / 10000).toFixed(1)}万`}
+                          </button>
+                          <button
+                            id={`open-branch-${t.id}-jv`}
+                            type="button"
+                            className="shop-buy-btn"
+                            disabled={!canOpenMoreBranches || state.cash < jv51}
+                            onClick={() => onOpenBranch(t.id, 'joint_venture')}
+                          >
+                            {lang === 'en'
+                              ? `JV 51% · ¥${(jv51 / 10000).toFixed(1)}w`
+                              : `合资51%控股 · ¥${(jv51 / 10000).toFixed(1)}万`}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}

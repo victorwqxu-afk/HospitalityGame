@@ -108,24 +108,26 @@ export function generateNightReviews(
   }
 
   if (audit.restaurantProfit > 0) {
+    const isFineDining =
+      state.fnbState?.chefTier === 'star_chef' ||
+      Boolean(state.fnbState?.hasGourmetAward) ||
+      state.fnbState?.positioning === 'bistro' ||
+      (state.restaurantLevel ?? 0) >= 2;
     candidates.push({
       icon: '🍽️',
       guestType: '美食住客',
       guestTypeI18n: { zh: '美食住客', en: 'Foodie Guest' },
       stars: 5,
-      text:
-        (state.restaurantLevel ?? 0) >= 2
+      text: isFineDining
+        ? '主厨现煎牛排配红酒绝了，比外头西餐厅还地道！'
+        : '一楼西餐厅早午餐水准在线，住店顺带吃一顿超值。',
+      textI18n: {
+        zh: isFineDining
           ? '主厨现煎牛排配红酒绝了，比外头西餐厅还地道！'
           : '一楼西餐厅早午餐水准在线，住店顺带吃一顿超值。',
-      textI18n: {
-        zh:
-          (state.restaurantLevel ?? 0) >= 2
-            ? '主厨现煎牛排配红酒绝了，比外头西餐厅还地道！'
-            : '一楼西餐厅早午餐水准在线，住店顺带吃一顿超值。',
-        en:
-          (state.restaurantLevel ?? 0) >= 2
-            ? 'Chef steak & wine pairing downstairs rivaled fine-dining spots!'
-            : 'Bistro brunch in the lobby was fresh and convenient.',
+        en: isFineDining
+          ? 'Chef steak & wine pairing downstairs rivaled fine-dining spots!'
+          : 'Bistro brunch in the lobby was fresh and convenient.',
       },
       tone: 'good',
     });

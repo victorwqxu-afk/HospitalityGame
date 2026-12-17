@@ -1,17 +1,18 @@
+import { SCENARIOS } from './scenarios';
 import type { GameEvent, GameState } from '../engine/types';
 
 export const ENDLESS_V2_BALANCE = {
   // Module 1: Anti-explosion soft caps & additive demand rules
   demandFactorSoftCap: 2.2,
   demandFactorOverflowScale: 0.35,
-  fairPriceBonusSoftCap: 240,
+  fairPriceBonusSoftCap: 400,
   fairPriceBonusOverflowScale: 0.55,
 
   // Module 2: Quarter-end tax & corporate profit distribution (soft reset)
   corporateTaxRate: 0.25,
-  workingCapitalCushion: 150000,
+  workingCapitalCushion: 200000,
   profitDistributionRate: 0.7,
-  minPostTaxCashFloor: 10000,
+  minPostTaxCashFloor: 30000,
 
   // Module 3: Dynamic proportional costs & crisis scaling (Q2+ Endless only)
   turnoverRentRate: 0.18,
@@ -36,16 +37,16 @@ export const ENDLESS_V2_BALANCE = {
   starDecayPerStep: 0.15,
   starDecayMaxPenalty: 0.45,
 
-  annexTotalPrice: 900000,
-  annexDownPayment: 350000,
-  annexMortgagePrincipal: 550000,
+  annexTotalPrice: 700000,
+  annexDownPayment: 280000,
+  annexMortgagePrincipal: 420000,
   annexAddedRooms: 20,
-  annexInstallmentCount: 5,
-  annexInstallmentAmount: 85000,
-  annexInstallmentIntervalDays: 13,
-  annexAssetValue: 900000,
-  annexDownPaymentValuationBonus: 260000,
-  annexInstallmentValuationBonus: 80000,
+  annexInstallmentCount: 6,
+  annexInstallmentAmount: 78000,
+  annexInstallmentIntervalDays: 12,
+  annexAssetValue: 700000,
+  annexDownPaymentValuationBonus: 220000,
+  annexInstallmentValuationBonus: 70000,
 
   // Module 4: Board KPI Dismissal Redlines (Q2+)
   initialBoardTrust: 2,
@@ -60,6 +61,47 @@ export const ENDLESS_V2_BALANCE = {
   idleCashSweepRatio: 0.4,
   idleCashValuationCreditRatio: 0.5,
 };
+
+export function roundToHundred(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(value / 100) * 100;
+}
+
+export function getScenarioScale(
+  state: Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
+): number {
+  const baseRooms =
+    typeof state.baseTotalRooms === 'number' && Number.isFinite(state.baseTotalRooms) && state.baseTotalRooms > 0
+      ? state.baseTotalRooms
+      : state.scenarioId && state.scenarioId in SCENARIOS
+        ? SCENARIOS[state.scenarioId].totalRooms
+        : 30;
+  return baseRooms / 30;
+}
+
+export function getScaledStarRepositioningBaseCost(
+  state: Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
+): number {
+  return roundToHundred(ENDLESS_V2_BALANCE.starRepositioningCost * getScenarioScale(state));
+}
+
+export function getScaledCrisisPenaltyMin(
+  state: Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
+): number {
+  return roundToHundred(ENDLESS_V2_BALANCE.crisisPenaltyMinCash * getScenarioScale(state));
+}
+
+export function getScaledWorkingCapitalCushion(
+  state: Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
+): number {
+  return roundToHundred(ENDLESS_V2_BALANCE.workingCapitalCushion * getScenarioScale(state));
+}
+
+export function getScaledIdleCashThreshold(
+  state: Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
+): number {
+  return roundToHundred(ENDLESS_V2_BALANCE.idleCashThreshold * getScenarioScale(state));
+}
 
 export function applySoftCap(
   value: number,
@@ -84,11 +126,13 @@ export function getStarRepositioningDemandDecay(
 }
 
 export function computeDynamicCrisisPenalty(
-  state: Pick<GameState, 'cash' | 'activeEndlessTitles'>,
+  state: Pick<GameState, 'cash' | 'activeEndlessTitles'> &
+    Partial<Pick<GameState, 'baseTotalRooms' | 'scenarioId'>>,
   kind: 'compliance' | 'pr' | 'hardware',
 ): number {
+  const scaledMin = getScaledCrisisPenaltyMin(state);
   const base = Math.max(
-    ENDLESS_V2_BALANCE.crisisPenaltyMinCash,
+    scaledMin,
     Math.floor(Math.max(0, state.cash) * ENDLESS_V2_BALANCE.crisisPenaltyCashRatio),
   );
   const titles = state.activeEndlessTitles ?? [];
@@ -123,7 +167,7 @@ export const ENDLESS_V2_CRISIS_EVENTS: GameEvent[] = [
       zh: '扩店营收看涨，核心服务团队联合提出必须按本季利润兑现专项绩效分红，否则夜班与客房班组将立刻缩减人力。',
       en: 'Seeing brisk revenue, your core team demands a profit-linked quarterly bonus or night shifts will stall.',
     },
-    isEligible: (s) => Boolean(s.isEndless),
+    isEligible: (s) => Boolean(s.isEndless && s.day >= 35),
     choices: [
       {
         id: 'pay_staff_bonus',
@@ -221,7 +265,7 @@ export const ENDLESS_V2_CRISIS_EVENTS: GameEvent[] = [
       zh: '监管部门对连锁及中高端酒店展开特种设备、消防喷淋与排风新规专项复核，不符合最新标准须立刻拨付专项工程款整改。',
       en: 'Inspectors enforced stricter fire-sprinkler and ventilation standards—non-compliant properties must fund immediate retrofits.',
     },
-    isEligible: (s) => Boolean(s.isEndless),
+    isEligible: (s) => Boolean(s.isEndless && s.day >= 35),
     choices: [
       {
         id: 'rectify_full_upgrade',
@@ -286,7 +330,7 @@ export const ENDLESS_V2_CRISIS_EVENTS: GameEvent[] = [
       zh: '高楼层热水主管道突发爆裂，几段漏水现场视频在同城热搜疯传，住客与自媒体正紧盯你的赔偿与危机公关态度！',
       en: 'An upper-floor hot-water main burst and clips hit local feeds—guests and vloggers are watching your response.',
     },
-    isEligible: (s) => Boolean(s.isEndless),
+    isEligible: (s) => Boolean(s.isEndless && s.day >= 35),
     choices: [
       {
         id: 'pr_crisis_all_in',

@@ -24,12 +24,15 @@ export const OTA_WEIGHT_CONFIG = {
   cpcCooldownDays: 7,
   cpcMinExposure: 1.1,
   cpcInstantWeightGain: 8,
+  goldContractSignFeeBase: 6000,
   goldContractDays: 15,
-  goldContractMinQuotaRatio: 0.5,
+  goldContractCooldownDays: 15,
+  goldContractMinQuotaRatio: 0.65,
   goldContractWeightFloor: 85,
   goldContractCommissionDelta: -0.02,
   goldContractBreachBasePenalty: 10000,
   goldContractBreachWeight: 30,
+  otaBdDropMultiplier: 0.75,
 } as const;
 
 export type OtaWeightTierId = 'gold' | 'normal' | 'demoted' | 'buried';
@@ -182,6 +185,10 @@ export function getOtaCpcCost(state: Pick<GameState, 'inflationMultiplier'>): nu
   return Math.round(OTA_WEIGHT_CONFIG.cpcBaseCost * (state.inflationMultiplier ?? 1));
 }
 
+export function getOtaGoldContractSignFee(state: Pick<GameState, 'inflationMultiplier'>): number {
+  return Math.round(OTA_WEIGHT_CONFIG.goldContractSignFeeBase * (state.inflationMultiplier ?? 1));
+}
+
 export function getOtaGoldBreachPenalty(state: Pick<GameState, 'inflationMultiplier'>): number {
   return Math.round(
     OTA_WEIGHT_CONFIG.goldContractBreachBasePenalty * (state.inflationMultiplier ?? 1),
@@ -217,6 +224,7 @@ export function getOtaQuotaWarningState(
   const goldActive = (state.otaGoldContractDaysLeft ?? 0) > 0;
 
   if (goldActive && quotaRatio + 1e-9 < OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio) {
+    const pct = Math.round(OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio * 100);
     const minRooms = Math.ceil(availableRooms * OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio);
     const penalty = getOtaGoldBreachPenalty(state);
     return {
@@ -224,8 +232,8 @@ export function getOtaQuotaWarningState(
       quotaRatio,
       isPeakDay: peak,
       message: {
-        zh: `🚨 违约预警：金牌房量协议须留 ≥50%（${minRooms} 间），开店将赔付 ¥${penalty.toLocaleString()} 且权重砸至 30！`,
-        en: `🚨 Contract Breach Risk: Must keep ≥50% (${minRooms} rooms) for OTA or pay ¥${penalty.toLocaleString()} & drop to Weight 30!`,
+        zh: `🚨 违约预警：金牌房量协议须留 ≥${pct}%（${minRooms} 间），开店将赔付 ¥${penalty.toLocaleString()} 且权重砸至 30！`,
+        en: `🚨 Contract Breach Risk: Must keep ≥${pct}% (${minRooms} rooms) for OTA or pay ¥${penalty.toLocaleString()} & drop to Weight 30!`,
       },
     };
   }
@@ -337,11 +345,12 @@ export function evaluateDailyOtaWeightUpdate(
     availableRooms > 0 &&
     quotaRatio + 1e-9 < OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio
   ) {
+    const pct = Math.round(OTA_WEIGHT_CONFIG.goldContractMinQuotaRatio * 100);
     const breachPenalty = getOtaGoldBreachPenalty(state);
     const weightAfter = OTA_WEIGHT_CONFIG.goldContractBreachWeight;
     alerts.push({
-      zh: `💥 违反【15天金牌房量协议】：配额不足 50%，赔付违约金 ¥${breachPenalty.toLocaleString()} 且 OTA 权重砸至 ${weightAfter}！`,
-      en: `💥 Breached OTA Gold Contract (<50% quota): Paid ¥${breachPenalty.toLocaleString()} penalty & weight slashed to ${weightAfter}!`,
+      zh: `💥 违反【15天金牌房量协议】：配额不足 ${pct}%，赔付违约金 ¥${breachPenalty.toLocaleString()} 且 OTA 权重砸至 ${weightAfter}！`,
+      en: `💥 Breached OTA Gold Contract (<${pct}% quota): Paid ¥${breachPenalty.toLocaleString()} penalty & weight slashed to ${weightAfter}!`,
     });
     return {
       weightBefore: prevWeight,
@@ -401,7 +410,9 @@ export function evaluateDailyOtaWeightUpdate(
         : OTA_WEIGHT_CONFIG.recoveryNormalGain
       : 0;
 
-  const effectiveDrop = isOtaBd ? Math.round(rawDrop * 0.5) : rawDrop;
+  const effectiveDrop = isOtaBd
+    ? Math.round(rawDrop * OTA_WEIGHT_CONFIG.otaBdDropMultiplier)
+    : rawDrop;
   const effectiveGain = isOtaBd ? Math.round(rawGain * 1.5) : rawGain;
 
   let weightAfter = Math.max(0, Math.min(100, prevWeight - effectiveDrop + effectiveGain));

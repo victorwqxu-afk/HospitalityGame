@@ -23,6 +23,7 @@ import { getSavedLocalRun, useGameStore } from './store/useGameStore';
 import { useMetaStore } from './store/useMetaStore';
 import { AuditPhase } from './ui/AuditPhase';
 import { BankruptcyModal } from './ui/BankruptcyModal';
+import { BranchDisposalModal } from './ui/BranchDisposalModal';
 import { EventPhase } from './ui/EventPhase';
 import { FinalReport } from './ui/FinalReport';
 import { HotelStage, type StagePopup } from './ui/HotelStage';
@@ -75,8 +76,21 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const startRoomUpgradeBatch = useGameStore((s) => s.startRoomUpgradeBatch);
   const buildAmenity = useGameStore((s) => s.buildAmenity);
   const toggleAmenityPublicPass = useGameStore((s) => s.toggleAmenityPublicPass);
+  const buildFnbRestaurant = useGameStore((s) => s.buildFnbRestaurant);
+  const setFnbConfig = useGameStore((s) => s.setFnbConfig);
+  const openBranch = useGameStore((s) => s.openBranch);
+  const startBranchExpansion = useGameStore((s) => s.startBranchExpansion);
+  const updateBranchSettings = useGameStore((s) => s.updateBranchSettings);
+  const resolveBranchDisposal = useGameStore((s) => s.resolveBranchDisposal);
+  const startMemberAppDev = useGameStore((s) => s.startMemberAppDev);
   const buyOtaCpcBoost = useGameStore((s) => s.buyOtaCpcBoost);
   const signOtaGoldContract = useGameStore((s) => s.signOtaGoldContract);
+  const toggleAutoOperate = useGameStore((s) => s.toggleAutoOperate);
+  const setAutoStopBigMarket = useGameStore((s) => s.setAutoStopBigMarket);
+  const runAutoOperateStep = useGameStore((s) => s.runAutoOperateStep);
+  const continueAutoOperate = useGameStore((s) => s.continueAutoOperate);
+  const pauseAutoOperate = useGameStore((s) => s.pauseAutoOperate);
+  const dismissAutoAlert = useGameStore((s) => s.dismissAutoAlert);
   const retireEndless = useGameStore((s) => s.retireEndless);
   const dismissQuarterBriefing = useGameStore((s) => s.dismissQuarterBriefing);
   const replyGuestReview = useGameStore((s) => s.replyGuestReview);
@@ -423,7 +437,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const handleRunMaintenance = () => {
     playUpgradeBuilt();
     runFacilityMaintenance();
-    spawnPopup('🔧 +18%', 'lime', 50, 34);
+    spawnPopup('🔧 +20%', 'lime', 50, 34);
   };
 
   const handleTakeLoan = () => {
@@ -471,6 +485,50 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     playUpgradeBuilt();
     signOtaGoldContract();
     spawnPopup(lang === 'en' ? '🤝 15d Gold Contract' : '🤝 15天金牌协议', 'amber', 50, 34);
+  };
+
+  const handleBuildFnbRestaurant: typeof buildFnbRestaurant = () => {
+    playUpgradeBuilt();
+    buildFnbRestaurant();
+    spawnPopup(lang === 'en' ? '🍽️ F&B Project' : '🍽️ 西餐厅动工', 'lime', 50, 30);
+  };
+
+  const handleOpenBranch: typeof openBranch = (targetId, financingMode) => {
+    playUpgradeBuilt();
+    openBranch(targetId, financingMode);
+    spawnPopup(lang === 'en' ? '🏬 Branch Signed' : '🏬 分店签约成功', 'lime', 50, 32);
+  };
+
+  const handleStartBranchExpansion: typeof startBranchExpansion = (branchId) => {
+    playUpgradeBuilt();
+    startBranchExpansion(branchId);
+    spawnPopup(lang === 'en' ? '🏗️ +10 Rooms' : '🏗️ 分店扩建+10间', 'amber', 50, 32);
+  };
+
+  const handleStartMemberAppDev: typeof startMemberAppDev = (targetTier) => {
+    playUpgradeBuilt();
+    startMemberAppDev(targetTier);
+    spawnPopup(lang === 'en' ? '📱 App R&D Started' : '📱 会员App立项', 'cyan', 48, 34);
+  };
+
+  const handleToggleAutoOperate: typeof toggleAutoOperate = (enabled) => {
+    playTick();
+    toggleAutoOperate(enabled);
+  };
+
+  const handleRunAutoOperateStep: typeof runAutoOperateStep = () => {
+    playTick();
+    runAutoOperateStep();
+  };
+
+  const handleContinueAutoOperate: typeof continueAutoOperate = () => {
+    playTick();
+    continueAutoOperate();
+  };
+
+  const handlePauseAutoOperate: typeof pauseAutoOperate = () => {
+    playTick();
+    pauseAutoOperate();
   };
 
   const handleOpenLeaderboard = async () => {
@@ -583,6 +641,14 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                       onConfirmDecision={handleConfirmDecision}
                       onBuyOtaCpcBoost={handleBuyOtaCpc}
                       onSignOtaGoldContract={handleSignOtaGold}
+                      onStartMemberAppDev={handleStartMemberAppDev}
+                      onToggleAutoOperate={handleToggleAutoOperate}
+                      onSetAutoStopBigMarket={(stop) => {
+                        playTick();
+                        setAutoStopBigMarket(stop);
+                      }}
+                      onRunAutoOperateStep={handleRunAutoOperateStep}
+                      onDismissAutoAlert={dismissAutoAlert}
                     />
                   ))}
 
@@ -593,11 +659,17 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                     event={state.currentEvent}
                     resolution={state.lastEventResolution}
                     adBusy={adBusy}
+                    autoOperateEnabled={state.autoOperateEnabled}
+                    lastAutoSkipSummary={state.lastAutoSkipSummary}
+                    boardFireReason={state.boardFireReason}
+                    cash={state.cash}
                     onSelectChoice={handleSelectEventChoice}
                     onProceedToAudit={() => {
                       playTick();
                       dispatch({ type: 'PROCEED_TO_AUDIT' });
                     }}
+                    onContinueAutoOperate={handleContinueAutoOperate}
+                    onPauseAutoOperate={handlePauseAutoOperate}
                   />
                 )}
 
@@ -608,6 +680,18 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                     onStartRoomUpgradeBatch={handleRoomUpgradeBatch}
                     onBuildAmenity={handleBuildAmenity}
                     onToggleAmenityPublicPass={handleTogglePublicPass}
+                    onBuildFnbRestaurant={handleBuildFnbRestaurant}
+                    onSetFnbConfig={(patch) => {
+                      playTick();
+                      setFnbConfig(patch);
+                    }}
+                    onOpenBranch={handleOpenBranch}
+                    onStartBranchExpansion={handleStartBranchExpansion}
+                    onUpdateBranchSettings={(branchId, patch) => {
+                      playTick();
+                      updateBranchSettings(branchId, patch);
+                    }}
+                    onStartMemberAppDev={handleStartMemberAppDev}
                     onRunMarketing={handleRunMarketing}
                     onRunExpansion={handleRunExpansion}
                     onBuyStarRepositioning={handleBuyStarRepositioning}
@@ -658,6 +742,24 @@ export function App({ layoutMode = 'auto' }: AppProps) {
             }}
           />
         )}
+
+        {inActiveRun &&
+          state.pendingBranchDisposalId &&
+          (() => {
+            const pendingDisposalBranch = (state.branches ?? []).find(
+              (b) => b.id === state.pendingBranchDisposalId,
+            );
+            return pendingDisposalBranch ? (
+              <BranchDisposalModal
+                branch={pendingDisposalBranch}
+                cash={state.cash}
+                onResolve={(branchId, option) => {
+                  playUpgradeBuilt();
+                  resolveBranchDisposal(branchId, option);
+                }}
+              />
+            ) : null;
+          })()}
 
         {state.phase === 'quarter_start' && inActiveRun && (
           <QuarterTransitionModal

@@ -21,15 +21,14 @@ export const MAX_MEMBER_POOL = 180;
 export const OTA_COMMISSION_RATE = 0.18;
 export const MIN_OTA_COMMISSION_RATE = 0.10;
 export const MIN_ADR = 120;
-export const MAX_ADR = 1400;
+export const MAX_ADR = 3000;
 export const ADR_STEP = 10;
 
 export const ENDLESS_FC_INFLATION_RATE = 1.12;
 export const ENDLESS_BILL_INFLATION_RATE = 1.15;
 export const ENDLESS_QUARTER_DEMAND_PRESSURE = 0.04;
 
-export const MAINTENANCE_COST = 1200;
-export const MAINTENANCE_RESTORE = 18;
+export const MAINTENANCE_RESTORE = 20;
 
 export const REVIVAL_CASH_AMOUNT = 6000;
 

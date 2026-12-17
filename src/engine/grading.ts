@@ -21,8 +21,9 @@ export function buildFinalReport(state: GameState): FinalReportData {
   const totalWealth = state.cash + ownerValuation + assetValuation;
   const totalRooms = getTotalRooms(state);
   const renovationLevel = state.renovationLevel ?? 0;
-  const restaurantLevel = state.restaurantLevel ?? 0;
-  const branchCount = state.branchCount ?? 0;
+  const restaurantLevel = state.fnbState?.built ? 1 : state.restaurantLevel ?? 0;
+  const branchCount =
+    (state.branches?.length ?? 0) > 0 ? state.branches.length : state.branchCount ?? 0;
 
   const avgOcc =
     daysSurvived > 0

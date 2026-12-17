@@ -1,26 +1,53 @@
 import { DEFAULT_AMENITIES, type AmenitiesState, type PoolTier } from '../data/amenities';
+import {
+  BRANCH_CONFIG,
+  type BranchDirective,
+  type BranchFinancingMode,
+  type BranchInstance,
+  type BranchManagerStyle,
+} from '../data/branchConfig';
 import { ENDLESS_TITLES } from '../data/endlessTitles';
 import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
+import {
+  DEFAULT_FNB_STATE,
+  type FnbChefTier,
+  type FnbIngredientMode,
+  type FnbPositioning,
+  type FnbState,
+} from '../data/fnbConfig';
 import { PERSONAS, type PersonaId } from '../data/personas';
 import { type RenovationDowntimeItem, type RoomUpgradeId } from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
-import { ENDLESS_FC_INFLATION_RATE, INITIAL_FACILITY_CONDITION } from '../engine/constants';
+import { migrateLegacyBranches } from '../engine/branchSystem';
+import {
+  ENDLESS_FC_INFLATION_RATE,
+  INITIAL_FACILITY_CONDITION,
+  MAX_ADR,
+} from '../engine/constants';
+import { DEFAULT_MEMBER_APP_STATE, computeInitialPendingMembers } from '../engine/memberAppSystem';
 import { OTA_WEIGHT_CONFIG } from '../engine/otaWeightSystem';
 import type {
   AdPlacement,
+  AutoCircuitBreakerAlert,
+  AutoSkipSummary,
   BoardFireReason,
   DeferredCashItem,
   EndlessTitleId,
   GameState,
   HallOfFameRecord,
+  LockedStrategy,
+  MemberAppState,
+  MemberAppTier,
   OtaQuotaCommitment,
   QuarterAuditReport,
   Rolling15dStats,
+  UpgradeId,
 } from '../engine/types';
 import type { MockAdRequester, PlatformBridge, RewardedAdResult } from './types';
 
-export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v5';
+export const RUN_STORAGE_KEY = 'revpar_tycoon_active_run_v6';
 export const LEGACY_RUN_STORAGE_KEYS = [
+  'revpar_tycoon_active_run_v5',
   'revpar_tycoon_active_run_v4',
   'revpar_tycoon_active_run_v3',
   'revpar_tycoon_active_run_v2',
@@ -37,6 +64,123 @@ export function saveLocalRun(state: GameState): void {
   } catch {
     // Ignore storage quota / privacy mode errors
   }
+}
+
+function sanitizeBranchList(raw: unknown): BranchInstance[] {
+  if (!Array.isArray(raw)) return [];
+  const result: BranchInstance[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const b = item as Partial<BranchInstance>;
+    if (typeof b.id !== 'string' || typeof b.targetId !== 'string') continue;
+    const financingMode: BranchFinancingMode =
+      b.financingMode === 'bank_loan' || b.financingMode === 'joint_venture'
+        ? b.financingMode
+        : 'full_cash';
+    const managerStyle: BranchManagerStyle =
+      b.managerStyle === 'aggressive' || b.managerStyle === 'cost_cutter'
+        ? b.managerStyle
+        : 'conservative';
+    const directive: BranchDirective =
+      b.directive === 'boost_rating' || b.directive === 'grab_share'
+        ? b.directive
+        : 'protect_cash';
+    const maxRooms =
+      typeof b.maxRooms === 'number' && Number.isFinite(b.maxRooms)
+        ? Math.max(25, Math.round(b.maxRooms))
+        : BRANCH_CONFIG.maxRooms;
+    const currentRooms =
+      typeof b.currentRooms === 'number' && Number.isFinite(b.currentRooms)
+        ? Math.max(10, Math.min(maxRooms, Math.round(b.currentRooms)))
+        : BRANCH_CONFIG.defaultInitialRooms;
+    result.push({
+      id: b.id,
+      targetId: b.targetId,
+      name:
+        b.name && typeof b.name.zh === 'string' && typeof b.name.en === 'string'
+          ? b.name
+          : { zh: '连锁分店', en: 'Chain Branch' },
+      financingMode,
+      equityRatio:
+        typeof b.equityRatio === 'number' && Number.isFinite(b.equityRatio)
+          ? Math.max(0.1, Math.min(1, b.equityRatio))
+          : financingMode === 'joint_venture'
+            ? BRANCH_CONFIG.jvEquityRatio
+            : 1.0,
+      currentRooms,
+      maxRooms,
+      expansionLevel:
+        typeof b.expansionLevel === 'number' && Number.isFinite(b.expansionLevel)
+          ? Math.max(0, Math.round(b.expansionLevel))
+          : 0,
+      expansionInProgress:
+        b.expansionInProgress &&
+        typeof b.expansionInProgress.addedRooms === 'number' &&
+        typeof b.expansionInProgress.daysLeft === 'number' &&
+        b.expansionInProgress.daysLeft > 0
+          ? {
+              addedRooms: Math.max(1, Math.round(b.expansionInProgress.addedRooms)),
+              daysLeft: Math.max(1, Math.round(b.expansionInProgress.daysLeft)),
+            }
+          : null,
+      totalInvestedCapEx:
+        typeof b.totalInvestedCapEx === 'number' && Number.isFinite(b.totalInvestedCapEx)
+          ? Math.max(0, Math.round(b.totalInvestedCapEx))
+          : 0,
+      baseFairRate:
+        typeof b.baseFairRate === 'number' && Number.isFinite(b.baseFairRate)
+          ? Math.max(150, Math.round(b.baseFairRate))
+          : 300,
+      initialBaseDailyFC:
+        typeof b.initialBaseDailyFC === 'number' && Number.isFinite(b.initialBaseDailyFC)
+          ? Math.max(500, Math.round(b.initialBaseDailyFC))
+          : 3000,
+      baseDailyFC:
+        typeof b.baseDailyFC === 'number' && Number.isFinite(b.baseDailyFC)
+          ? Math.max(500, Math.round(b.baseDailyFC))
+          : 3000,
+      baseVcPerRoom:
+        typeof b.baseVcPerRoom === 'number' && Number.isFinite(b.baseVcPerRoom)
+          ? Math.max(10, Math.round(b.baseVcPerRoom))
+          : 40,
+      rating:
+        typeof b.rating === 'number' && Number.isFinite(b.rating)
+          ? Math.max(1.5, Math.min(5.0, b.rating))
+          : 4.0,
+      rampUpDaysLeft:
+        typeof b.rampUpDaysLeft === 'number' && Number.isFinite(b.rampUpDaysLeft)
+          ? Math.max(0, Math.round(b.rampUpDaysLeft))
+          : 0,
+      daysOpen:
+        typeof b.daysOpen === 'number' && Number.isFinite(b.daysOpen)
+          ? Math.max(0, Math.round(b.daysOpen))
+          : 0,
+      managerStyle,
+      directive,
+      remainingLoanDebt:
+        typeof b.remainingLoanDebt === 'number' && Number.isFinite(b.remainingLoanDebt)
+          ? Math.max(0, Math.round(b.remainingLoanDebt))
+          : 0,
+      consecutiveLossDays:
+        typeof b.consecutiveLossDays === 'number' && Number.isFinite(b.consecutiveLossDays)
+          ? Math.max(0, Math.round(b.consecutiveLossDays))
+          : 0,
+      cumulativeNetProfit:
+        typeof b.cumulativeNetProfit === 'number' && Number.isFinite(b.cumulativeNetProfit)
+          ? Math.round(b.cumulativeNetProfit)
+          : 0,
+      pendingCashSettlement:
+        typeof b.pendingCashSettlement === 'number' && Number.isFinite(b.pendingCashSettlement)
+          ? Math.round(b.pendingCashSettlement)
+          : 0,
+      last5dProfitSummary:
+        typeof b.last5dProfitSummary === 'number' && Number.isFinite(b.last5dProfitSummary)
+          ? Math.round(b.last5dProfitSummary)
+          : 0,
+      activeBlackSwan: b.activeBlackSwan ?? null,
+    });
+  }
+  return result.slice(0, BRANCH_CONFIG.maxBranches);
 }
 
 export function sanitizeSavedRun(raw: unknown): GameState | null {
@@ -86,14 +230,115 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     typeof parsed.renovationLevel === 'number' && Number.isFinite(parsed.renovationLevel)
       ? Math.max(0, Math.min(3, Math.round(parsed.renovationLevel)))
       : 0;
-  const restaurantLevel =
+  const legacyRestaurantLevel =
     typeof parsed.restaurantLevel === 'number' && Number.isFinite(parsed.restaurantLevel)
       ? Math.max(0, Math.min(2, Math.round(parsed.restaurantLevel)))
       : 0;
-  const branchCount =
+  const legacyBranchCount =
     typeof parsed.branchCount === 'number' && Number.isFinite(parsed.branchCount)
       ? Math.max(0, Math.min(2, Math.round(parsed.branchCount)))
       : 0;
+
+  // Migrate legacy removed upgrades cleanly ('direct_miniapp', 'mattress', 'soundproofing')
+  const rawOwnedUpgrades = Array.isArray(parsed.ownedUpgrades)
+    ? (parsed.ownedUpgrades as unknown[]).filter((x): x is string => typeof x === 'string')
+    : [];
+  const hasLegacyMiniApp = rawOwnedUpgrades.includes('direct_miniapp');
+  const hasLegacyMattress = rawOwnedUpgrades.includes('mattress');
+  const hasLegacySoundproofing = rawOwnedUpgrades.includes('soundproofing');
+  const ownedUpgrades: UpgradeId[] = rawOwnedUpgrades.filter(
+    (id): id is UpgradeId =>
+      id === 'smart_laundry' || id === 'lobby_coffee' || id === 'vip_lounge',
+  );
+
+  // Migrate F&B state
+  const rawFnb = parsed.fnbState;
+  const fnbState: FnbState =
+    rawFnb && typeof rawFnb === 'object'
+      ? {
+          built: Boolean(rawFnb.built),
+          constructionDaysLeft:
+            typeof rawFnb.constructionDaysLeft === 'number' &&
+            Number.isFinite(rawFnb.constructionDaysLeft)
+              ? Math.max(0, Math.round(rawFnb.constructionDaysLeft))
+              : 0,
+          positioning: (rawFnb.positioning === 'bistro' || rawFnb.positioning === 'tea_lounge'
+            ? rawFnb.positioning
+            : 'buffet_breakfast') as FnbPositioning,
+          ingredientMode: (rawFnb.ingredientMode === 'premade'
+            ? 'premade'
+            : 'fresh') as FnbIngredientMode,
+          chefTier: (rawFnb.chefTier === 'star_chef'
+            ? 'star_chef'
+            : 'standard_chef') as FnbChefTier,
+          bundleWithRooms: Boolean(rawFnb.bundleWithRooms),
+          premadeRisk:
+            typeof rawFnb.premadeRisk === 'number' && Number.isFinite(rawFnb.premadeRisk)
+              ? Math.max(0, Math.min(100, Math.round(rawFnb.premadeRisk)))
+              : 0,
+          starChefDaysActive:
+            typeof rawFnb.starChefDaysActive === 'number' &&
+            Number.isFinite(rawFnb.starChefDaysActive)
+              ? Math.max(0, Math.round(rawFnb.starChefDaysActive))
+              : 0,
+          hasGourmetAward: Boolean(rawFnb.hasGourmetAward),
+        }
+      : legacyRestaurantLevel >= 1
+        ? {
+            ...DEFAULT_FNB_STATE,
+            built: true,
+            positioning: legacyRestaurantLevel >= 2 ? 'bistro' : 'buffet_breakfast',
+          }
+        : { ...DEFAULT_FNB_STATE };
+
+  // Migrate Branches
+  const sanitizedExistingBranches = sanitizeBranchList(parsed.branches);
+  const branches: BranchInstance[] =
+    sanitizedExistingBranches.length > 0
+      ? sanitizedExistingBranches
+      : legacyBranchCount > 0
+        ? migrateLegacyBranches(legacyBranchCount)
+        : [];
+
+  // Migrate Member App tier
+  const rawApp = parsed.memberAppState;
+  let memberAppState: MemberAppState;
+  if (rawApp && typeof rawApp === 'object') {
+    const tier: MemberAppTier =
+      rawApp.tier === 'v1_lite' || rawApp.tier === 'v2_native' ? rawApp.tier : 'none';
+    const rawDev = rawApp.devInProgress;
+    memberAppState = {
+      tier,
+      devInProgress:
+        rawDev &&
+        (rawDev.targetTier === 'v1_lite' || rawDev.targetTier === 'v2_native') &&
+        typeof rawDev.daysLeft === 'number' &&
+        Number.isFinite(rawDev.daysLeft) &&
+        rawDev.daysLeft > 0
+          ? {
+              targetTier: rawDev.targetTier,
+              daysLeft: Math.round(rawDev.daysLeft),
+            }
+          : null,
+      pendingInitialMembers:
+        typeof rawApp.pendingInitialMembers === 'number' &&
+        Number.isFinite(rawApp.pendingInitialMembers)
+          ? Math.max(0, Math.round(rawApp.pendingInitialMembers))
+          : 0,
+    };
+  } else if (hasLegacyMiniApp || (parsed.memberPool as number) > 0 || (parsed.day as number) > 3) {
+    memberAppState = {
+      tier: 'v1_lite',
+      devInProgress: null,
+      pendingInitialMembers: 0,
+    };
+  } else {
+    memberAppState = {
+      ...DEFAULT_MEMBER_APP_STATE,
+      tier: 'none',
+      pendingInitialMembers: computeInitialPendingMembers(scenario.initialMemberPool, personaId),
+    };
+  }
 
   const policyCardOptions = Array.isArray(parsed.policyCardOptions)
     ? parsed.policyCardOptions.filter((id): id is string => typeof id === 'string')
@@ -144,7 +389,7 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
   const rawDecision = parsed.currentDecision;
   const adr =
     rawDecision && typeof rawDecision.adr === 'number' && Number.isFinite(rawDecision.adr)
-      ? Math.max(120, Math.min(1400, Math.round(rawDecision.adr)))
+      ? Math.max(120, Math.min(MAX_ADR, Math.round(rawDecision.adr)))
       : scenario.initialFairPrice;
   const otaLocked =
     (PERSONAS[personaId].otaLockedUntilDay > 0 &&
@@ -188,9 +433,13 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
         .map((item) => ({
           ...item,
           kind:
-            item.kind === 'annex_mortgage' || item.kind === 'bridge_loan' || item.kind === 'other'
+            item.kind === 'annex_mortgage' ||
+            item.kind === 'bridge_loan' ||
+            item.kind === 'branch_loan' ||
+            item.kind === 'other'
               ? item.kind
               : undefined,
+          branchId: typeof item.branchId === 'string' ? item.branchId : undefined,
         }))
     : [];
 
@@ -238,6 +487,67 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     rawFireReason === 'brand_delisted' ||
     rawFireReason === 'idle_cash_trust_zero'
       ? rawFireReason
+      : null;
+
+  const upgradedRoomCounts: Partial<Record<RoomUpgradeId, number>> = {};
+  const rawCounts = parsed.upgradedRoomCounts;
+  if (rawCounts && typeof rawCounts === 'object') {
+    for (const id of ['soft_decor', 'sleep_core', 'heavy_hardfit'] as const) {
+      const val = (rawCounts as Record<string, unknown>)[id];
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        upgradedRoomCounts[id] = Math.max(0, Math.min(maxRooms, Math.round(val)));
+      }
+    }
+  }
+  if (hasLegacyMattress) {
+    upgradedRoomCounts.sleep_core = Math.max(upgradedRoomCounts.sleep_core ?? 0, baseTotalRooms);
+  }
+  if (hasLegacySoundproofing) {
+    upgradedRoomCounts.heavy_hardfit = Math.max(upgradedRoomCounts.heavy_hardfit ?? 0, baseTotalRooms);
+  }
+
+  const rawLocked = parsed.lockedStrategy;
+  const lockedStrategy: LockedStrategy | null =
+    rawLocked &&
+    typeof rawLocked === 'object' &&
+    typeof rawLocked.roomPrice === 'number' &&
+    Number.isFinite(rawLocked.roomPrice) &&
+    typeof rawLocked.otaShareRatio === 'number' &&
+    Number.isFinite(rawLocked.otaShareRatio)
+      ? {
+          roomPrice: Math.max(120, Math.min(MAX_ADR, Math.round(rawLocked.roomPrice))),
+          otaShareRatio: Math.max(0, Math.min(1, rawLocked.otaShareRatio)),
+          staffMode:
+            rawLocked.staffMode === 'lean' || rawLocked.staffMode === 'premium'
+              ? rawLocked.staffMode
+              : 'standard',
+        }
+      : null;
+
+  const rawSummary = parsed.lastAutoSkipSummary;
+  const lastAutoSkipSummary: AutoSkipSummary | null =
+    rawSummary &&
+    typeof rawSummary === 'object' &&
+    typeof rawSummary.daysSkipped === 'number' &&
+    Number.isFinite(rawSummary.daysSkipped) &&
+    rawSummary.daysSkipped > 0
+      ? rawSummary
+      : null;
+
+  const rawBreaker = parsed.autoCircuitBreakerAlert;
+  const autoCircuitBreakerAlert: AutoCircuitBreakerAlert | null =
+    rawBreaker &&
+    typeof rawBreaker === 'object' &&
+    typeof rawBreaker.reason === 'string' &&
+    typeof rawBreaker.day === 'number' &&
+    rawBreaker.message
+      ? rawBreaker
+      : null;
+
+  const pendingBranchDisposalId =
+    typeof parsed.pendingBranchDisposalId === 'string' &&
+    branches.some((b) => b.id === parsed.pendingBranchDisposalId)
+      ? parsed.pendingBranchDisposalId
       : null;
 
   return {
@@ -327,8 +637,14 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       Number.isFinite(parsed.otaGoldContractDaysLeft)
         ? Math.max(0, Math.round(parsed.otaGoldContractDaysLeft))
         : 0,
+    otaGoldContractCooldownDays:
+      typeof parsed.otaGoldContractCooldownDays === 'number' &&
+      Number.isFinite(parsed.otaGoldContractCooldownDays)
+        ? Math.max(0, Math.round(parsed.otaGoldContractCooldownDays))
+        : 0,
     fairPrice: Math.max(180, parsed.fairPrice as number),
-    memberPool: Math.max(1, parsed.memberPool as number),
+    memberPool:
+      memberAppState.tier === 'none' ? 0 : Math.max(1, parsed.memberPool as number),
     memberPromoCooldown:
       typeof parsed.memberPromoCooldown === 'number' &&
       Number.isFinite(parsed.memberPromoCooldown)
@@ -351,22 +667,25 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
         : 0,
     extraRooms,
     renovationLevel,
-    restaurantLevel,
-    branchCount,
-    ownedUpgrades: Array.isArray(parsed.ownedUpgrades) ? parsed.ownedUpgrades : [],
-    upgradedRoomCounts: (() => {
-      const rawCounts = parsed.upgradedRoomCounts;
-      const out: Partial<Record<RoomUpgradeId, number>> = {};
-      if (rawCounts && typeof rawCounts === 'object') {
-        for (const id of ['soft_decor', 'sleep_core', 'heavy_hardfit'] as const) {
-          const val = (rawCounts as Record<string, unknown>)[id];
-          if (typeof val === 'number' && Number.isFinite(val)) {
-            out[id] = Math.max(0, Math.min(maxRooms, Math.round(val)));
-          }
-        }
-      }
-      return out;
-    })(),
+    restaurantLevel: 0,
+    branchCount: 0,
+    fnbState,
+    branches,
+    pendingBranchDisposalId,
+    memberAppState,
+    memberAppJustLaunchedDay:
+      typeof parsed.memberAppJustLaunchedDay === 'number' &&
+      Number.isFinite(parsed.memberAppJustLaunchedDay)
+        ? Math.max(0, Math.round(parsed.memberAppJustLaunchedDay))
+        : 0,
+    autoOperateEnabled: Boolean(parsed.autoOperateEnabled),
+    autoStopOnBigMarket:
+      parsed.autoStopOnBigMarket === undefined ? true : Boolean(parsed.autoStopOnBigMarket),
+    lockedStrategy,
+    lastAutoSkipSummary,
+    autoCircuitBreakerAlert,
+    ownedUpgrades,
+    upgradedRoomCounts,
     renovationDowntimeQueue: Array.isArray(parsed.renovationDowntimeQueue)
       ? parsed.renovationDowntimeQueue.filter(
           (item): item is RenovationDowntimeItem =>
@@ -434,6 +753,20 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       typeof parsed.quarterlyNetProfit === 'number' && Number.isFinite(parsed.quarterlyNetProfit)
         ? Math.round(parsed.quarterlyNetProfit)
         : 0,
+    quarterlyCapExSpent:
+      typeof parsed.quarterlyCapExSpent === 'number' && Number.isFinite(parsed.quarterlyCapExSpent)
+        ? Math.max(0, Math.round(parsed.quarterlyCapExSpent))
+        : 0,
+    starRepositioningPaidCapEx:
+      typeof parsed.starRepositioningPaidCapEx === 'number' &&
+      Number.isFinite(parsed.starRepositioningPaidCapEx)
+        ? Math.max(0, Math.round(parsed.starRepositioningPaidCapEx))
+        : 0,
+    amenityPoolCapExPaid:
+      typeof parsed.amenityPoolCapExPaid === 'number' &&
+      Number.isFinite(parsed.amenityPoolCapExPaid)
+        ? Math.max(0, Math.round(parsed.amenityPoolCapExPaid))
+        : 0,
     boardTrust:
       typeof parsed.boardTrust === 'number' && Number.isFinite(parsed.boardTrust)
         ? Math.max(0, Math.round(parsed.boardTrust))
@@ -493,6 +826,11 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
       typeof parsed.consecutiveTightropeDays === 'number' &&
       Number.isFinite(parsed.consecutiveTightropeDays)
         ? Math.max(0, Math.round(parsed.consecutiveTightropeDays))
+        : 0,
+    consecutiveZeroOtaDays:
+      typeof parsed.consecutiveZeroOtaDays === 'number' &&
+      Number.isFinite(parsed.consecutiveZeroOtaDays)
+        ? Math.max(0, Math.round(parsed.consecutiveZeroOtaDays))
         : 0,
     crisesSurvivedCount:
       typeof parsed.crisesSurvivedCount === 'number' &&

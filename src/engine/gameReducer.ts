@@ -5,8 +5,21 @@ import {
   type AmenityBuildActionId,
   type AmenityToggleTarget,
 } from '../data/amenities';
+import {
+  BRANCH_CONFIG,
+  type BranchDirective,
+  type BranchFinancingMode,
+  type BranchManagerStyle,
+} from '../data/branchConfig';
 import { ENDLESS_TITLES, evaluateEndlessTitlesUnlock, getEndlessTitleModifiers } from '../data/endlessTitles';
-import { ENDLESS_V2_BALANCE } from '../data/endlessV2';
+import { ENDLESS_V2_BALANCE, getScaledIdleCashThreshold } from '../data/endlessV2';
+import {
+  DEFAULT_FNB_STATE,
+  FNB_CONFIG,
+  type FnbChefTier,
+  type FnbIngredientMode,
+  type FnbPositioning,
+} from '../data/fnbConfig';
 import { PERSONAS, type PersonaId } from '../data/personas';
 import {
   ROOM_UPGRADES,
@@ -16,7 +29,23 @@ import {
   type RoomUpgradeId,
 } from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioId } from '../data/scenarios';
+import {
+  AUTO_OPERATE_MAX_SILENT_DAYS,
+  buildLockedStrategyFromState,
+  canEnableAutoOperate,
+  computeAutoDailyAllocation,
+  evaluateAutoCircuitBreaker,
+  shouldTriggerAutoEventNight,
+} from './autoOperateSystem';
 import { evaluateDailyBoardKpi, evaluateIdleCashAssessment } from './boardKpi';
+import {
+  createBranchFromTarget,
+  resolveBranchDisposal,
+  simulateBranchesDaily,
+  startBranchExpansion,
+  updateBranchSettings,
+  type BranchDisposalOption,
+} from './branchSystem';
 import { generateQuarterSchedule } from './calendar';
 import {
   BRIDGE_LOAN_CASH_THRESHOLD,
@@ -29,8 +58,6 @@ import {
   FORECAST_RADAR_COOLDOWN_DAYS,
   FORECAST_RADAR_LOOKAHEAD_DAYS,
   INITIAL_FACILITY_CONDITION,
-  MAINTENANCE_COST,
-  MAINTENANCE_RESTORE,
   MAX_DAYS,
   MIN_ADR,
   MIN_OTA_COMMISSION_RATE,
@@ -38,6 +65,7 @@ import {
   getDifficultyConfig,
 } from './constants';
 import {
+  EMPTY_RESOLVED_EFFECTS,
   clamp,
   getBuffSummary,
   getEffectiveAdrCeiling,
@@ -45,6 +73,7 @@ import {
   isOtaLocked,
   roundRating,
   simulateDaySettlement,
+  type ResolvedDayEffects,
 } from './economy';
 import { computeQuarterAudit } from './endlessAudit';
 import {
@@ -56,26 +85,36 @@ import {
 } from './endlessSystem';
 import { pickDailyEvent, resolveEventChoice } from './events';
 import {
-  BRANCH_TIERS,
+  RENOVATION_TIERS,
+  ROOM_EXPANSION_TIERS,
   getMaxMemberPool,
   getTotalRooms,
-  RENOVATION_TIERS,
-  RESTAURANT_TIERS,
-  ROOM_EXPANSION_TIERS,
 } from './expansions';
+import { advanceFnbConstruction, updateFnbSettings } from './fnbSystem';
+import { calculateRepairCost, getNextMaintenancePoints } from './maintenanceSystem';
+import {
+  DEFAULT_MEMBER_APP_STATE,
+  advanceMemberAppDev,
+  computeInitialPendingMembers,
+  getMemberAppDevCost,
+  getMemberAppDevDays,
+} from './memberAppSystem';
 import {
   MEMBER_SYSTEM_CONFIG,
   canRunMemberPromo,
   evaluateDormantMemberDecay,
 } from './memberSystem';
-import { OTA_WEIGHT_CONFIG, getOtaCpcCost } from './otaWeightSystem';
+import { OTA_WEIGHT_CONFIG, getOtaCpcCost, getOtaGoldContractSignFee } from './otaWeightSystem';
+import { generateNightReviews } from './reviews';
 import type {
   ActiveBuff,
   ActiveModifier,
+  AutoSkipSummary,
   DailyDecision,
   DeferredCashItem,
   Difficulty,
   EndlessTitleId,
+  EventResolution,
   ExpansionActionId,
   GameEvent,
   GameState,
@@ -112,6 +151,25 @@ export type GameAction =
   | { type: 'START_ROOM_UPGRADE_BATCH'; upgradeId: RoomUpgradeId; batch: 5 | 10 | 'all' }
   | { type: 'BUILD_AMENITY'; amenityId: AmenityBuildActionId }
   | { type: 'TOGGLE_AMENITY_PUBLIC_PASS'; target: AmenityToggleTarget }
+  | { type: 'BUILD_FNB_RESTAURANT' }
+  | {
+      type: 'SET_FNB_CONFIG';
+      patch: Partial<{
+        positioning: FnbPositioning;
+        ingredientMode: FnbIngredientMode;
+        chefTier: FnbChefTier;
+        bundleWithRooms: boolean;
+      }>;
+    }
+  | { type: 'OPEN_BRANCH'; targetId: string; financingMode: BranchFinancingMode }
+  | { type: 'START_BRANCH_EXPANSION'; branchId: string }
+  | {
+      type: 'UPDATE_BRANCH_SETTINGS';
+      branchId: string;
+      patch: Partial<{ managerStyle: BranchManagerStyle; directive: BranchDirective }>;
+    }
+  | { type: 'RESOLVE_BRANCH_DISPOSAL'; branchId: string; option: BranchDisposalOption }
+  | { type: 'START_MEMBER_APP_DEV'; targetTier: 'v1_lite' | 'v2_native' }
   | { type: 'BUY_OTA_CPC_BOOST' }
   | { type: 'SIGN_OTA_GOLD_CONTRACT' }
   | { type: 'RUN_EXPANSION'; expansionId: ExpansionActionId }
@@ -121,6 +179,12 @@ export type GameAction =
   | { type: 'REPLY_GUEST_REVIEW'; reviewIndex: number }
   | { type: 'RUN_FACILITY_MAINTENANCE' }
   | { type: 'TAKE_BRIDGE_LOAN' }
+  | { type: 'TOGGLE_AUTO_OPERATE'; enabled?: boolean }
+  | { type: 'SET_AUTO_STOP_BIG_MARKET'; enabled: boolean }
+  | { type: 'RUN_AUTO_OPERATE_STEP' }
+  | { type: 'CONTINUE_AUTO_OPERATE' }
+  | { type: 'PAUSE_AUTO_OPERATE' }
+  | { type: 'DISMISS_AUTO_ALERT' }
   | { type: 'ADVANCE_NEXT_DAY' }
   | { type: 'ENTER_ENDLESS_MODE' }
   | { type: 'CONFIRM_QUARTER_AUDIT' }
@@ -144,9 +208,11 @@ function computeDefaultDecisionForDay(state: GameState): DailyDecision {
   const adr = clamp(Math.round(marketFair / 10) * 10, MIN_ADR, adrCeiling);
 
   const otaLocked = isOtaLocked(state);
+  const memberAppUnlocked = (state.memberAppState?.tier ?? 'none') !== 'none';
   let otaQuota = 0;
   if (!otaLocked) {
     const reservedForMembers =
+      memberAppUnlocked &&
       state.memberPool >= 15 &&
       (schedule.conditionId === 'concert' || schedule.conditionId === 'expo')
         ? Math.min(availableRooms, Math.round(state.memberPool * 0.2))
@@ -203,11 +269,20 @@ export function createInitialGameState(
     Math.round((scenario.otaCommissionRate + persona.otaCommissionDelta) * 1000) / 1000,
   );
   const initialRating = roundRating(scenario.initialReputation + persona.reputationDelta);
-  const maxPool = Math.max(450, scenario.totalRooms * 10);
-  const initialMembers = Math.min(
-    maxPool,
-    Math.max(1, scenario.initialMemberPool + persona.memberPoolDelta),
+  const pendingInitialMembers = computeInitialPendingMembers(
+    scenario.initialMemberPool,
+    personaId,
   );
+
+  const initialAlerts: LocalizedText[] =
+    personaId === 'tycoon'
+      ? [
+          {
+            zh: '💡 小陈提醒：硬核地产开局前 30 天禁用 OTA，建议今日直接投入 ¥22,000 启动【基础会员小程序】研发（2 天上线），前 2 天先靠散客稳步过渡！',
+            en: '💡 Xiao Chen Tip: OTAs are locked for 30 days under Real Estate Tycoon—start Lite Member App R&D today (¥22,000, 2d build) while walk-ins cover Days 1–2!',
+          },
+        ]
+      : [];
 
   const baseState: GameState = {
     seed: normalizedSeed,
@@ -230,6 +305,9 @@ export function createInitialGameState(
     cash: startingCash,
     ownerValuation: 0,
     quarterlyNetProfit: 0,
+    quarterlyCapExSpent: 0,
+    starRepositioningPaidCapEx: 0,
+    amenityPoolCapExPaid: 0,
     boardTrust: ENDLESS_V2_BALANCE.initialBoardTrust,
     maxBoardTrust: ENDLESS_V2_BALANCE.initialBoardTrust,
     consecutiveLossDays: 0,
@@ -245,6 +323,7 @@ export function createInitialGameState(
     consecutiveHighGopChecks: 0,
     consecutiveHighMemberShareDays: 0,
     consecutiveTightropeDays: 0,
+    consecutiveZeroOtaDays: 0,
     crisesSurvivedCount: 0,
     activeEndlessTitles: [],
     pendingQuarterAudit: null,
@@ -261,9 +340,10 @@ export function createInitialGameState(
     otaCpcBoostDaysLeft: 0,
     otaCpcCooldownDays: 0,
     otaGoldContractDaysLeft: 0,
+    otaGoldContractCooldownDays: 0,
     facilityCondition: INITIAL_FACILITY_CONDITION,
     fairPrice: scenario.initialFairPrice,
-    memberPool: initialMembers,
+    memberPool: 0,
     memberPromoCooldown: 0,
     memberPromoCountQuarter: 0,
     memberRoomNightsAcc: 0,
@@ -272,6 +352,20 @@ export function createInitialGameState(
     renovationLevel: 0,
     restaurantLevel: 0,
     branchCount: 0,
+    fnbState: { ...DEFAULT_FNB_STATE },
+    branches: [],
+    pendingBranchDisposalId: null,
+    memberAppState: {
+      tier: 'none',
+      devInProgress: null,
+      pendingInitialMembers,
+    },
+    memberAppJustLaunchedDay: 0,
+    autoOperateEnabled: false,
+    autoStopOnBigMarket: true,
+    lockedStrategy: null,
+    lastAutoSkipSummary: null,
+    autoCircuitBreakerAlert: null,
     otaThrottleImmunityLeft: persona.otaThrottleImmunityCharges,
     schedule,
     ownedUpgrades: [],
@@ -291,7 +385,7 @@ export function createInitialGameState(
     usedMilestoneIdsThisQuarter: [],
     deferredCashQueue: [],
     otaQuotaCommitment: null,
-    morningAlerts: [],
+    morningAlerts: initialAlerts,
     bridgeLoan: null,
     usedEventIds: [],
     currentDecision: {
@@ -417,6 +511,7 @@ function prepareQuarterTransition(
     activePolicyCardId: null,
     policyCardOptions: cardsPick.cardIds,
     usedMilestoneIdsThisQuarter: [],
+    usedEventIds: [],
     currentEvent: null,
     lastEventResolution: null,
     marketingUsedToday: null,
@@ -427,6 +522,796 @@ function prepareQuarterTransition(
   return {
     ...nextState,
     currentDecision: computeDefaultDecisionForDay(nextState),
+  };
+}
+
+function applyNightSettlement(
+  state: GameState,
+  decision: DailyDecision,
+  dayEffects: ResolvedDayEffects,
+  resolution: EventResolution | undefined,
+  opts: {
+    targetPhase: GameState['phase'];
+    nextSchedule: GameState['schedule'];
+    rngState: number;
+    otaCommitmentPenalty: number;
+    nextOtaQuotaCommitment: GameState['otaQuotaCommitment'];
+    grantBuff?: ActiveBuff;
+    nextDayBuff?: ActiveBuff;
+    newModifiers: ActiveModifier[];
+    newReceivable?: GameState['accountsReceivable'][number];
+    newDeferredBill?: GameState['deferredBills'][number];
+    newDeferredCash?: DeferredCashItem;
+    consumedOtaImmunity: boolean;
+    isLargeEndlessCrisis: boolean;
+    grantFnbAward: boolean;
+    resetFnbPremadeRisk: boolean;
+    switchFnbToFresh: boolean;
+    usedAd: boolean;
+  },
+): GameState {
+  // Settle bridge loan, due receivables, and due deferred bills landing on state.day
+  let loanRepaidAmount = 0;
+  let nextLoan = state.bridgeLoan;
+  if (state.bridgeLoan && state.day >= state.bridgeLoan.dueDay) {
+    loanRepaidAmount = state.bridgeLoan.repayAmount;
+    nextLoan = null;
+  }
+
+  let receivableCollectedAmount = 0;
+  const remainingReceivables = (state.accountsReceivable ?? []).filter((item) => {
+    if (item.dueDay <= state.day) {
+      receivableCollectedAmount += item.amount;
+      return false;
+    }
+    return true;
+  });
+  if (opts.newReceivable) {
+    remainingReceivables.push(opts.newReceivable);
+  }
+
+  let deferredBillPaidAmount = 0;
+  const remainingDeferredBills = (state.deferredBills ?? []).filter((bill) => {
+    if (bill.dueDay <= state.day) {
+      deferredBillPaidAmount += bill.amount;
+      return false;
+    }
+    return true;
+  });
+  if (opts.newDeferredBill) {
+    remainingDeferredBills.push(opts.newDeferredBill);
+  }
+
+  const nextDeferredCashQueue = [...(state.deferredCashQueue ?? [])];
+  if (opts.newDeferredCash) {
+    nextDeferredCashQueue.push(opts.newDeferredCash);
+  }
+
+  let nextModifiers = [...(state.activeModifiers ?? [])];
+  for (const mod of opts.newModifiers) {
+    nextModifiers = mergeOrPushModifier(nextModifiers, {
+      ...mod,
+      remainingDays: mod.remainingDays,
+    });
+  }
+
+  // Chain branches daily simulation (settled to HQ every 5 days)
+  const daySchedule = state.schedule[state.day - 1];
+  const branchSim = simulateBranchesDaily(state, daySchedule, opts.rngState);
+
+  const settled = simulateDaySettlement(
+    {
+      ...state,
+      activeModifiers: nextModifiers,
+    },
+    decision,
+    dayEffects,
+    resolution,
+    {
+      loanRepaidAmount,
+      receivableCollectedAmount,
+      deferredBillPaidAmount,
+      otaCommitmentPenalty: opts.otaCommitmentPenalty,
+      branchSettlementCash: branchSim.branchSettlementCash,
+    },
+  );
+
+  // Buffs granted post-settlement tick once in ADVANCE_NEXT_DAY before Day+1
+  let nextActiveBuffs = [...state.activeBuffs];
+  if (opts.grantBuff) {
+    nextActiveBuffs = mergeOrPushBuff(nextActiveBuffs, {
+      ...opts.grantBuff,
+      remainingDays: opts.grantBuff.remainingDays + 1,
+    });
+  }
+  if (opts.nextDayBuff) {
+    nextActiveBuffs = mergeOrPushBuff(nextActiveBuffs, {
+      ...opts.nextDayBuff,
+      remainingDays: opts.nextDayBuff.remainingDays + 1,
+    });
+  }
+
+  let nextFnbState = state.fnbState ?? { ...DEFAULT_FNB_STATE };
+  if (nextFnbState.built) {
+    nextFnbState = {
+      ...nextFnbState,
+      premadeRisk:
+        opts.resetFnbPremadeRisk || opts.switchFnbToFresh ? 0 : settled.nextFnbPremadeRisk,
+      starChefDaysActive: settled.nextFnbStarChefDaysActive,
+      hasGourmetAward: opts.grantFnbAward ? true : nextFnbState.hasGourmetAward,
+      ingredientMode: opts.switchFnbToFresh ? 'fresh' : nextFnbState.ingredientMode,
+    };
+  }
+
+  let nextMemberAppState = state.memberAppState ?? { ...DEFAULT_MEMBER_APP_STATE };
+  if (nextMemberAppState.tier === 'none' && dayEffects.memberPoolDelta > 0) {
+    nextMemberAppState = {
+      ...nextMemberAppState,
+      pendingInitialMembers: Math.max(
+        0,
+        (nextMemberAppState.pendingInitialMembers ?? 0) + Math.round(dayEffects.memberPoolDelta),
+      ),
+    };
+  }
+
+  const nextQuarterlyNetProfit =
+    (state.quarterlyNetProfit ?? 0) +
+    settled.audit.operatingProfit +
+    settled.audit.eventCashDelta;
+
+  const nextCrisesSurvivedCount =
+    state.isEndless && opts.isLargeEndlessCrisis && settled.nextCash >= 0
+      ? (state.crisesSurvivedCount ?? 0) + 1
+      : (state.crisesSurvivedCount ?? 0);
+
+  const kpiUpdate = evaluateDailyBoardKpi(
+    state,
+    settled.audit,
+    settled.nextRating,
+    settled.nextFacilityCondition,
+  );
+
+  const titleEval = evaluateEndlessTitlesUnlock(
+    {
+      ...state,
+      crisesSurvivedCount: nextCrisesSurvivedCount,
+      consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
+    },
+    settled.audit,
+  );
+
+  let nextBoardTrust = kpiUpdate.boardTrust;
+  let nextMaxBoardTrust = state.maxBoardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust;
+  if (titleEval.newlyUnlocked.includes('iron_gop_master')) {
+    nextMaxBoardTrust += 1;
+    nextBoardTrust += 1;
+  }
+
+  const titleAlerts: LocalizedText[] = titleEval.newlyUnlocked.map((id: EndlessTitleId) => ({
+    zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+    en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+  }));
+
+  const nextGoldCooldown =
+    settled.otaWeightUpdate.breachPenalty > 0
+      ? OTA_WEIGHT_CONFIG.goldContractCooldownDays
+      : (state.otaGoldContractCooldownDays ?? 0);
+
+  return {
+    ...state,
+    phase: opts.targetPhase,
+    rngState: branchSim.nextRngState,
+    schedule: opts.nextSchedule,
+    currentDecision: decision,
+    cash: settled.nextCash,
+    quarterlyNetProfit: nextQuarterlyNetProfit,
+    crisesSurvivedCount: nextCrisesSurvivedCount,
+    rolling15dStats: kpiUpdate.rolling15dStats,
+    consecutiveLossDays: kpiUpdate.consecutiveLossDays,
+    brandRedlineDays: kpiUpdate.brandRedlineDays,
+    boardTrust: nextBoardTrust,
+    maxBoardTrust: nextMaxBoardTrust,
+    lastGopMargin: kpiUpdate.lastGopMargin,
+    consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
+    consecutiveHighMemberShareDays: titleEval.nextConsecutiveHighMemberShareDays,
+    consecutiveTightropeDays: titleEval.nextConsecutiveTightropeDays,
+    consecutiveZeroOtaDays: titleEval.nextConsecutiveZeroOtaDays,
+    activeEndlessTitles: titleEval.nextActiveTitles,
+    boardFireReason: kpiUpdate.firedReason,
+    morningAlerts: [
+      ...kpiUpdate.alerts,
+      ...titleAlerts,
+      ...settled.otaWeightUpdate.alerts,
+      ...branchSim.alerts,
+    ],
+    rating: settled.nextRating,
+    otaScore: settled.nextOtaScore,
+    otaRelation: settled.nextOtaRelation,
+    otaWeight: settled.otaWeightUpdate.weightAfter,
+    lowOtaQuotaStreak: settled.otaWeightUpdate.nextLowOtaQuotaStreak,
+    highQuotaZeroOtaSalesStreak: settled.otaWeightUpdate.nextHighQuotaZeroOtaSalesStreak,
+    otaGoldContractDaysLeft: settled.otaWeightUpdate.nextGoldContractDaysLeft,
+    otaGoldContractCooldownDays: nextGoldCooldown,
+    facilityCondition: settled.nextFacilityCondition,
+    fairPrice: settled.nextFairPrice,
+    memberPool: settled.nextMemberPool,
+    memberRoomNightsAcc: settled.nextMemberRoomNightsAcc,
+    fnbState: nextFnbState,
+    branches: branchSim.nextBranches,
+    pendingBranchDisposalId: state.pendingBranchDisposalId ?? branchSim.disposalBranchId,
+    memberAppState: nextMemberAppState,
+    otaThrottleImmunityLeft: Math.max(
+      0,
+      (state.otaThrottleImmunityLeft ?? 0) - (opts.consumedOtaImmunity ? 1 : 0),
+    ),
+    bridgeLoan: nextLoan,
+    accountsReceivable: remainingReceivables,
+    deferredBills: remainingDeferredBills,
+    deferredCashQueue: nextDeferredCashQueue,
+    otaQuotaCommitment: opts.nextOtaQuotaCommitment,
+    activeBuffs: nextActiveBuffs,
+    activeModifiers: nextModifiers,
+    lastEventResolution: resolution ?? null,
+    lastAudit: settled.audit,
+    history: [...state.history, settled.audit],
+    pendingBankruptcy: false,
+    adsWatchedCount: state.adsWatchedCount + (opts.usedAd ? 1 : 0),
+    totalCommissionPaid: state.totalCommissionPaid + settled.audit.commission,
+    totalCommissionSaved: state.totalCommissionSaved + settled.audit.commissionSavedByMembers,
+  };
+}
+
+function advanceDayOvernightEffects(
+  state: GameState,
+  baseCash: number,
+  initialOwnerValuation: number,
+  initialMorningAlerts: LocalizedText[],
+  nextDay: number,
+  nextQuarter: number,
+  isQuarterAuditConfirm: boolean,
+): {
+  nextSchedule: GameState['schedule'];
+  nextBuffs: ActiveBuff[];
+  nextModifiers: ActiveModifier[];
+  nextCash: number;
+  nextOwnerValuation: number;
+  nextAnnexDebt: number;
+  nextAnnexPaid: number;
+  nextBranches: GameState['branches'];
+  remainingDeferredCash: DeferredCashItem[];
+  nextFreezeDays: number;
+  nextOtaCommitment: GameState['otaQuotaCommitment'];
+  nextFnbState: GameState['fnbState'];
+  nextAppState: GameState['memberAppState'];
+  nextAppJustLaunchedDay: number;
+  nextMemberPool: number;
+  nextDaysSincePromo: number;
+  nextMemberPromoCooldown: number;
+  nextMemberPromoCountQuarter: number;
+  nextOtaCpcBoostDaysLeft: number;
+  nextOtaCpcCooldownDays: number;
+  nextOtaGoldContractDaysLeft: number;
+  nextOtaGoldContractCooldownDays: number;
+  nextUpgradedRoomCounts: GameState['upgradedRoomCounts'];
+  nextRenovationQueue: GameState['renovationDowntimeQueue'];
+  nextActiveEndlessTitles: EndlessTitleId[];
+  morningAlerts: LocalizedText[];
+} {
+  const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
+  const nextBuffs = state.activeBuffs
+    .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
+    .filter((b) => b.remainingDays > 0);
+  const nextModifiers = (state.activeModifiers ?? [])
+    .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
+    .filter((m) => m.remainingDays > 0);
+
+  let nextSchedule = [...state.schedule];
+  if (nextDay > nextSchedule.length) {
+    const startOfQuarter = (nextQuarter - 1) * 30 + 1;
+    const added = generateQuarterSchedule(state.seed, scenario, startOfQuarter, nextQuarter);
+    nextSchedule = [...nextSchedule, ...added.schedule];
+  }
+
+  const prevFreezeDays = state.memberCashflowFreezeDaysLeft ?? 0;
+  const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
+
+  const morningAlerts: LocalizedText[] = [...initialMorningAlerts];
+  let settledDeferredCash = 0;
+  let nextAnnexDebt = state.annexDebtRemaining ?? 0;
+  let nextAnnexPaid = state.annexInstallmentsPaid ?? 0;
+  let nextOwnerValuation = initialOwnerValuation;
+  let nextBranches = [...(state.branches ?? [])];
+
+  const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
+    if (item.dueDay <= nextDay) {
+      settledDeferredCash += item.amount;
+      if (item.kind === 'annex_mortgage') {
+        nextAnnexPaid += 1;
+        nextAnnexDebt = Math.max(0, nextAnnexDebt - Math.abs(item.amount));
+        nextOwnerValuation += ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
+      } else if (item.kind === 'branch_loan' && item.branchId) {
+        nextBranches = nextBranches.map((b) =>
+          b.id === item.branchId
+            ? {
+                ...b,
+                remainingLoanDebt: Math.max(0, b.remainingLoanDebt - Math.abs(item.amount)),
+              }
+            : b,
+        );
+      }
+      const absFmt = Math.abs(item.amount).toLocaleString();
+      morningAlerts.push({
+        zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+        en: `${item.amount >= 0 ? '💰 Scheduled Credit' : '🏦 Scheduled Debit'} (${item.labelI18n?.en ?? item.label ?? `D${nextDay}`}): ${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
+      });
+      return false;
+    }
+    return true;
+  });
+
+  const nextCash = Math.round(baseCash + settledDeferredCash);
+
+  if (prevFreezeDays > 0 && nextFreezeDays === 0) {
+    morningAlerts.push({
+      zh: '💳 会员储值卡冻结期结束：今日起自有会员住店恢复正常现金入账！',
+      en: '💳 Prepaid Card freeze ended: direct member stays yield full cash again today!',
+    });
+  }
+
+  let nextOtaCommitment = state.otaQuotaCommitment ?? null;
+  if (nextOtaCommitment && nextDay > nextOtaCommitment.endDay) {
+    nextOtaCommitment = null;
+    morningAlerts.push({
+      zh: '🤝 OTA 季度房源保底对赌期顺利履约结束，今日起恢复全部控房自由！',
+      en: '🤝 OTA quota guarantee period completed cleanly—full room allocation freedom restored!',
+    });
+  }
+
+  const renoAdvance = advanceRenovationQueue(
+    state.renovationDowntimeQueue,
+    state.upgradedRoomCounts,
+    nextDay,
+    getTotalRooms(state),
+  );
+  morningAlerts.push(...renoAdvance.alerts);
+
+  const fnbAdvance = advanceFnbConstruction(state.fnbState ?? DEFAULT_FNB_STATE);
+  morningAlerts.push(...fnbAdvance.alerts);
+
+  const appAdvance = advanceMemberAppDev(state, nextDay);
+  morningAlerts.push(...appAdvance.alerts);
+  const nextAppJustLaunchedDay =
+    appAdvance.launchedDay > 0 ? appAdvance.launchedDay : state.memberAppJustLaunchedDay ?? 0;
+
+  if (
+    nextDay === 2 &&
+    appAdvance.nextAppState.tier === 'none' &&
+    !appAdvance.nextAppState.devInProgress
+  ) {
+    morningAlerts.push({
+      zh: '💡 小陈引导：攒够 ¥22,000 后记得在「营销获客」或渠道配额栏研发【基础会员小程序】，解锁直订会员摆脱高额 OTA 抽佣！',
+      en: '💡 Xiao Chen Tip: Save ¥22,000 to develop the Lite Member App in Marketing or Channel Dock—unlock direct members and cut OTA commissions!',
+    });
+  }
+
+  const dormantEval = evaluateDormantMemberDecay(
+    appAdvance.nextMemberPool,
+    state.daysSinceLastMemberPromo ?? 0,
+    Boolean(state.marketingUsedToday),
+    appAdvance.nextAppState.tier === 'none',
+  );
+  if (dormantEval.decayedMembers > 0) {
+    morningAlerts.push({
+      zh: `📉 连续 10 天未投入会员促销维护，沉睡会员自然流失 ${dormantEval.decayedMembers} 人。`,
+      en: `📉 10 days without member promo caused ${dormantEval.decayedMembers} dormant members to churn.`,
+    });
+  }
+
+  const nextMemberPromoCooldown = Math.max(0, (state.memberPromoCooldown ?? 0) - 1);
+  const nextMemberPromoCountQuarter = isQuarterAuditConfirm
+    ? 0
+    : nextQuarter > (state.quarter ?? 1)
+      ? 0
+      : state.memberPromoCountQuarter ?? 0;
+  const nextOtaCpcBoostDaysLeft = Math.max(0, (state.otaCpcBoostDaysLeft ?? 0) - 1);
+  const nextOtaCpcCooldownDays = Math.max(0, (state.otaCpcCooldownDays ?? 0) - 1);
+
+  const prevGoldDays = state.otaGoldContractDaysLeft ?? 0;
+  const nextOtaGoldContractDaysLeft = Math.max(0, prevGoldDays - 1);
+  const breachedYesterday = (state.lastAudit?.otaGoldContractPenalty ?? 0) > 0;
+  let nextOtaGoldContractCooldownDays = state.otaGoldContractCooldownDays ?? 0;
+  if (prevGoldDays > 0 && nextOtaGoldContractDaysLeft === 0) {
+    nextOtaGoldContractCooldownDays = OTA_WEIGHT_CONFIG.goldContractCooldownDays;
+    morningAlerts.push({
+      zh: `🤝 15 天 OTA 金牌房量协议期满，进入 ${OTA_WEIGHT_CONFIG.goldContractCooldownDays} 天冷却期，期间不可立刻续签。`,
+      en: `🤝 15-day OTA Gold Contract expired; ${OTA_WEIGHT_CONFIG.goldContractCooldownDays}-day renewal cooldown active.`,
+    });
+  } else if (!breachedYesterday) {
+    nextOtaGoldContractCooldownDays = Math.max(0, nextOtaGoldContractCooldownDays - 1);
+  }
+
+  const titleEval = evaluateEndlessTitlesUnlock({
+    ...state,
+    isEndless: isQuarterAuditConfirm ? true : state.isEndless,
+    memberAppState: appAdvance.nextAppState,
+    memberPool: dormantEval.nextMemberPool,
+    ownerValuation: nextOwnerValuation,
+    annexDebtRemaining: nextAnnexDebt,
+    annexInstallmentsPaid: nextAnnexPaid,
+  });
+  for (const id of titleEval.newlyUnlocked) {
+    morningAlerts.push({
+      zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
+      en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
+    });
+  }
+
+  return {
+    nextSchedule,
+    nextBuffs,
+    nextModifiers,
+    nextCash,
+    nextOwnerValuation,
+    nextAnnexDebt,
+    nextAnnexPaid,
+    nextBranches,
+    remainingDeferredCash,
+    nextFreezeDays,
+    nextOtaCommitment,
+    nextFnbState: fnbAdvance.nextFnbState,
+    nextAppState: appAdvance.nextAppState,
+    nextAppJustLaunchedDay,
+    nextMemberPool: dormantEval.nextMemberPool,
+    nextDaysSincePromo: dormantEval.nextDaysSincePromo,
+    nextMemberPromoCooldown,
+    nextMemberPromoCountQuarter,
+    nextOtaCpcBoostDaysLeft,
+    nextOtaCpcCooldownDays,
+    nextOtaGoldContractDaysLeft,
+    nextOtaGoldContractCooldownDays,
+    nextUpgradedRoomCounts: renoAdvance.nextCounts,
+    nextRenovationQueue: renoAdvance.nextQueue,
+    nextActiveEndlessTitles: titleEval.nextActiveTitles,
+    morningAlerts,
+  };
+}
+
+function advanceOneMorningDay(state: GameState): GameState {
+  if (!state.isEndless && state.day >= MAX_DAYS) {
+    return {
+      ...state,
+      phase: 'victory',
+      currentEvent: null,
+    };
+  }
+
+  const idleEval = evaluateIdleCashAssessment(state);
+  if (idleEval.firedReason) {
+    return {
+      ...state,
+      cash: idleEval.nextCash,
+      ownerValuation: idleEval.nextOwnerValuation,
+      boardTrust: idleEval.nextBoardTrust,
+      idleCashDays: idleEval.nextIdleCashDays,
+      boardFireReason: idleEval.firedReason,
+      morningAlerts: idleEval.alerts,
+      phase: 'gameover',
+      pendingBankruptcy: false,
+      autoOperateEnabled: false,
+    };
+  }
+
+  const nextDay = state.day + 1;
+  const nextQuarter = Math.floor((nextDay - 1) / 30) + 1;
+
+  const isEndlessQuarterBoundary = state.isEndless && (nextDay - 1) % 30 === 0;
+  if (isEndlessQuarterBoundary) {
+    const postIdleState: GameState = {
+      ...state,
+      cash: idleEval.nextCash,
+      ownerValuation: idleEval.nextOwnerValuation,
+      boardTrust: idleEval.nextBoardTrust,
+      idleCashDays: idleEval.nextIdleCashDays,
+    };
+    const auditReport = computeQuarterAudit(
+      postIdleState,
+      state.quarter,
+      nextQuarter,
+      nextDay,
+    );
+    return {
+      ...postIdleState,
+      phase: 'quarter_audit',
+      pendingQuarterAudit: auditReport,
+      morningAlerts: idleEval.alerts,
+      pendingBankruptcy: false,
+    };
+  }
+
+  const overnight = advanceDayOvernightEffects(
+    state,
+    idleEval.nextCash,
+    idleEval.nextOwnerValuation,
+    idleEval.alerts,
+    nextDay,
+    nextQuarter,
+    false,
+  );
+
+  let nextInflation = state.inflationMultiplier ?? 1;
+  let nextBillInflation = state.billInflationMultiplier ?? 1;
+  let pendingBriefing = state.pendingQuarterBriefing;
+
+  if (nextQuarter > (state.quarter ?? 1)) {
+    nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+    nextBillInflation = Number(Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4));
+    pendingBriefing = buildQuarterBriefing(
+      state,
+      nextQuarter,
+      nextDay,
+      nextInflation,
+      nextBillInflation,
+    );
+  }
+
+  const preliminaryState: GameState = {
+    ...state,
+    phase: 'morning',
+    day: nextDay,
+    quarter: nextQuarter,
+    cash: overnight.nextCash,
+    ownerValuation: overnight.nextOwnerValuation,
+    boardTrust: idleEval.nextBoardTrust,
+    idleCashDays: idleEval.nextIdleCashDays,
+    annexDebtRemaining: overnight.nextAnnexDebt,
+    annexInstallmentsPaid: overnight.nextAnnexPaid,
+    branches: overnight.nextBranches,
+    fnbState: overnight.nextFnbState,
+    memberAppState: overnight.nextAppState,
+    memberAppJustLaunchedDay: overnight.nextAppJustLaunchedDay,
+    activeEndlessTitles: overnight.nextActiveEndlessTitles,
+    inflationMultiplier: nextInflation,
+    billInflationMultiplier: nextBillInflation,
+    schedule: overnight.nextSchedule,
+    activeBuffs: overnight.nextBuffs,
+    activeModifiers: overnight.nextModifiers,
+    pendingQuarterBriefing: pendingBriefing,
+    memberCashflowFreezeDaysLeft: overnight.nextFreezeDays,
+    deferredCashQueue: overnight.remainingDeferredCash,
+    otaQuotaCommitment: overnight.nextOtaCommitment,
+    memberPool: overnight.nextMemberPool,
+    daysSinceLastMemberPromo: overnight.nextDaysSincePromo,
+    memberPromoCooldown: overnight.nextMemberPromoCooldown,
+    memberPromoCountQuarter: overnight.nextMemberPromoCountQuarter,
+    otaCpcBoostDaysLeft: overnight.nextOtaCpcBoostDaysLeft,
+    otaCpcCooldownDays: overnight.nextOtaCpcCooldownDays,
+    otaGoldContractDaysLeft: overnight.nextOtaGoldContractDaysLeft,
+    otaGoldContractCooldownDays: overnight.nextOtaGoldContractCooldownDays,
+    upgradedRoomCounts: overnight.nextUpgradedRoomCounts,
+    renovationDowntimeQueue: overnight.nextRenovationQueue,
+    morningAlerts: overnight.morningAlerts,
+    pendingBankruptcy: overnight.nextCash < 0,
+    currentEvent: null,
+    lastEventResolution: null,
+    marketingUsedToday: null,
+    repliedReviewIndices: [],
+    maintenanceUsedToday: false,
+  };
+
+  return {
+    ...preliminaryState,
+    currentDecision: computeDefaultDecisionForDay(preliminaryState),
+  };
+}
+
+function executeAutoOperateLoop(initialState: GameState): GameState {
+  let cur = initialState;
+
+  if (cur.phase === 'event_result') {
+    if (cur.boardFireReason) {
+      return {
+        ...cur,
+        phase: 'gameover',
+        pendingBankruptcy: false,
+        autoOperateEnabled: false,
+      };
+    }
+    if (cur.cash < 0) {
+      return {
+        ...cur,
+        phase: 'audit',
+        pendingBankruptcy: true,
+        autoOperateEnabled: false,
+      };
+    }
+    if (cur.pendingBranchDisposalId) {
+      return {
+        ...cur,
+        phase: 'audit',
+        autoOperateEnabled: false,
+      };
+    }
+    cur = { ...cur, phase: 'audit', pendingBankruptcy: false };
+  }
+
+  if (cur.phase === 'audit') {
+    if (cur.pendingBankruptcy || cur.pendingBranchDisposalId) {
+      return cur;
+    }
+    cur = advanceOneMorningDay(cur);
+    if (cur.phase !== 'morning') {
+      return cur;
+    }
+  }
+
+  if (cur.phase !== 'morning' && cur.phase !== 'decision') {
+    return cur;
+  }
+
+  const strategy = cur.lockedStrategy ?? buildLockedStrategyFromState(cur);
+  cur = { ...cur, lockedStrategy: strategy, autoCircuitBreakerAlert: null };
+
+  const skipSummary: AutoSkipSummary = {
+    daysSkipped: 0,
+    startDay: cur.day,
+    endDay: cur.day,
+    totalNetCashChange: 0,
+    totalOperatingProfit: 0,
+    ratingDelta: 0,
+    facilityDelta: 0,
+    memberDelta: 0,
+    alerts: [],
+  };
+
+  for (let step = 0; step <= AUTO_OPERATE_MAX_SILENT_DAYS; step++) {
+    const breaker = evaluateAutoCircuitBreaker(cur);
+    if (breaker.triggered && breaker.reason && breaker.message) {
+      const alloc = computeAutoDailyAllocation(cur, strategy);
+      return {
+        ...cur,
+        phase: 'morning',
+        currentDecision: alloc.decision,
+        autoOperateEnabled: false,
+        memberAppJustLaunchedDay:
+          breaker.reason === 'member_app_launched' ? 0 : cur.memberAppJustLaunchedDay,
+        lastAutoSkipSummary: skipSummary.daysSkipped > 0 ? skipSummary : null,
+        autoCircuitBreakerAlert: {
+          reason: breaker.reason,
+          day: cur.day,
+          message: breaker.message,
+        },
+        morningAlerts: [breaker.message, ...(cur.morningAlerts ?? [])],
+      };
+    }
+
+    const alloc = computeAutoDailyAllocation(cur, strategy);
+    const eventCheck = shouldTriggerAutoEventNight(cur, cur.rngState, skipSummary.daysSkipped);
+    cur = {
+      ...cur,
+      rngState: eventCheck.rngState,
+      currentDecision: alloc.decision,
+    };
+
+    if (eventCheck.shouldStopForEvent) {
+      const picked = pickDailyEvent(cur);
+      const event: GameEvent = picked.event;
+      const isRegularMilestone = Boolean(event.milestoneId);
+      const isEndlessMilestone = Boolean(event.isEndlessMilestone);
+      const milestoneKey = event.endlessMilestoneId ?? event.id;
+      const nextUsedMilestones = isEndlessMilestone
+        ? (cur.usedMilestoneIdsThisQuarter ?? []).includes(milestoneKey)
+          ? (cur.usedMilestoneIdsThisQuarter ?? [])
+          : [...(cur.usedMilestoneIdsThisQuarter ?? []), milestoneKey]
+        : (cur.usedMilestoneIdsThisQuarter ?? []);
+
+      return {
+        ...cur,
+        phase: 'event',
+        rngState: picked.rngState,
+        currentEvent: event,
+        lastEventResolution: null,
+        lastAutoSkipSummary: skipSummary.daysSkipped > 0 ? skipSummary : null,
+        autoCircuitBreakerAlert: null,
+        usedMilestoneIdsThisQuarter: nextUsedMilestones,
+        usedEventIds:
+          isRegularMilestone || isEndlessMilestone
+            ? cur.usedEventIds
+            : [...cur.usedEventIds, event.id],
+      };
+    }
+
+    // Quiet night: settle without blocking event modal
+    let otaCommitmentPenalty = 0;
+    let nextOtaQuotaCommitment = cur.otaQuotaCommitment ?? null;
+    const activeCommit = cur.otaQuotaCommitment;
+    if (activeCommit && cur.day <= activeCommit.endDay && !isOtaLocked(cur)) {
+      if (
+        alloc.availableRooms > 0 &&
+        alloc.decision.otaQuota / alloc.availableRooms + 1e-9 < activeCommit.minOtaRatio
+      ) {
+        otaCommitmentPenalty = activeCommit.penaltyCash;
+        nextOtaQuotaCommitment = null;
+      }
+    }
+
+    const settledState = applyNightSettlement(
+      cur,
+      alloc.decision,
+      EMPTY_RESOLVED_EFFECTS,
+      undefined,
+      {
+        targetPhase: 'audit',
+        nextSchedule: cur.schedule,
+        rngState: cur.rngState,
+        otaCommitmentPenalty,
+        nextOtaQuotaCommitment,
+        newModifiers: [],
+        consumedOtaImmunity: false,
+        isLargeEndlessCrisis: false,
+        grantFnbAward: false,
+        resetFnbPremadeRisk: false,
+        switchFnbToFresh: false,
+        usedAd: false,
+      },
+    );
+
+    const audit = settledState.lastAudit!;
+    skipSummary.daysSkipped += 1;
+    skipSummary.endDay = settledState.day;
+    skipSummary.totalNetCashChange += audit.netCashChange;
+    skipSummary.totalOperatingProfit += audit.operatingProfit;
+    skipSummary.ratingDelta = Math.round((skipSummary.ratingDelta + audit.ratingDelta) * 100) / 100;
+    skipSummary.facilityDelta =
+      Math.round(
+        (skipSummary.facilityDelta + (audit.facilityConditionAfter - audit.facilityConditionBefore)) *
+          10,
+      ) / 10;
+    skipSummary.memberDelta =
+      Math.round((skipSummary.memberDelta + audit.memberPoolDelta) * 10) / 10;
+    for (const al of settledState.morningAlerts ?? []) {
+      skipSummary.alerts.push(al);
+    }
+
+    if (settledState.boardFireReason) {
+      return {
+        ...settledState,
+        phase: 'gameover',
+        pendingBankruptcy: false,
+        autoOperateEnabled: false,
+        lastAutoSkipSummary: skipSummary,
+      };
+    }
+    if (settledState.cash < 0) {
+      return {
+        ...settledState,
+        phase: 'audit',
+        pendingBankruptcy: true,
+        autoOperateEnabled: false,
+        lastAutoSkipSummary: skipSummary,
+      };
+    }
+    if (settledState.pendingBranchDisposalId) {
+      return {
+        ...settledState,
+        phase: 'audit',
+        autoOperateEnabled: false,
+        lastAutoSkipSummary: skipSummary,
+      };
+    }
+
+    const nextMorning = advanceOneMorningDay(settledState);
+    if (nextMorning.phase !== 'morning') {
+      return {
+        ...nextMorning,
+        lastAutoSkipSummary: skipSummary,
+      };
+    }
+    cur = nextMorning;
+  }
+
+  return {
+    ...cur,
+    lastAutoSkipSummary: skipSummary.daysSkipped > 0 ? skipSummary : null,
   };
 }
 
@@ -581,9 +1466,15 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ? getEndlessMilestoneById(state.currentEvent.endlessMilestoneId)
         : null;
 
-      let resolved: Omit<ReturnType<typeof resolveEventChoice>, 'isLargeEndlessCrisis'>;
-      let newDeferredCash: GameState['deferredCashQueue'][number] | undefined;
+      let resolved: Omit<
+        ReturnType<typeof resolveEventChoice>,
+        'isLargeEndlessCrisis' | 'grantFnbAward' | 'resetFnbPremadeRisk' | 'switchFnbToFresh'
+      >;
+      let newDeferredCash: DeferredCashItem | undefined;
       let isLargeEndlessCrisis = false;
+      let grantFnbAward = false;
+      let resetFnbPremadeRisk = false;
+      let switchFnbToFresh = false;
 
       if (endlessMilestoneRaw) {
         const mRes = resolveMilestoneChoice(state, endlessMilestoneRaw, action.choiceId);
@@ -608,6 +1499,9 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           action.usedAd,
         );
         isLargeEndlessCrisis = evRes.isLargeEndlessCrisis;
+        grantFnbAward = evRes.grantFnbAward;
+        resetFnbPremadeRisk = evRes.resetFnbPremadeRisk;
+        switchFnbToFresh = evRes.switchFnbToFresh;
         resolved = evRes;
       }
 
@@ -628,171 +1522,31 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         );
       }
 
-      // Settle bridge loan, due receivables, and due deferred bills landing on state.day
-      let loanRepaidAmount = 0;
-      let nextLoan = state.bridgeLoan;
-      if (state.bridgeLoan && state.day >= state.bridgeLoan.dueDay) {
-        loanRepaidAmount = state.bridgeLoan.repayAmount;
-        nextLoan = null;
-      }
-
-      let receivableCollectedAmount = 0;
-      const remainingReceivables = (state.accountsReceivable ?? []).filter((item) => {
-        if (item.dueDay <= state.day) {
-          receivableCollectedAmount += item.amount;
-          return false;
-        }
-        return true;
-      });
-      if (resolved.newReceivable) {
-        remainingReceivables.push(resolved.newReceivable);
-      }
-
-      let deferredBillPaidAmount = 0;
-      const remainingDeferredBills = (state.deferredBills ?? []).filter((bill) => {
-        if (bill.dueDay <= state.day) {
-          deferredBillPaidAmount += bill.amount;
-          return false;
-        }
-        return true;
-      });
-      if (resolved.newDeferredBill) {
-        remainingDeferredBills.push(resolved.newDeferredBill);
-      }
-
-      const nextDeferredCashQueue = [...(state.deferredCashQueue ?? [])];
-      if (newDeferredCash) {
-        nextDeferredCashQueue.push(newDeferredCash);
-      }
-
-      let nextModifiers = [...(state.activeModifiers ?? [])];
-      for (const mod of resolved.newModifiers) {
-        nextModifiers = mergeOrPushModifier(nextModifiers, {
-          ...mod,
-          remainingDays: mod.remainingDays,
-        });
-      }
-
-      const settled = simulateDaySettlement(
-        {
-          ...state,
-          activeModifiers: nextModifiers,
-        },
+      return applyNightSettlement(
+        state,
         state.currentDecision,
         resolved.dayEffects,
         resolved.resolution,
         {
-          loanRepaidAmount,
-          receivableCollectedAmount,
-          deferredBillPaidAmount,
+          targetPhase: 'event_result',
+          nextSchedule,
+          rngState: resolved.rngState,
           otaCommitmentPenalty,
+          nextOtaQuotaCommitment,
+          grantBuff: resolved.grantBuff,
+          nextDayBuff: resolved.nextDayBuff,
+          newModifiers: resolved.newModifiers,
+          newReceivable: resolved.newReceivable,
+          newDeferredBill: resolved.newDeferredBill,
+          newDeferredCash,
+          consumedOtaImmunity: resolved.consumedOtaImmunity,
+          isLargeEndlessCrisis,
+          grantFnbAward,
+          resetFnbPremadeRisk,
+          switchFnbToFresh,
+          usedAd: action.usedAd,
         },
       );
-
-      // Buffs granted post-settlement tick once in ADVANCE_NEXT_DAY before Day+1
-      let nextActiveBuffs = [...state.activeBuffs];
-      if (resolved.grantBuff) {
-        nextActiveBuffs = mergeOrPushBuff(nextActiveBuffs, {
-          ...resolved.grantBuff,
-          remainingDays: resolved.grantBuff.remainingDays + 1,
-        });
-      }
-      if (resolved.nextDayBuff) {
-        nextActiveBuffs = mergeOrPushBuff(nextActiveBuffs, {
-          ...resolved.nextDayBuff,
-          remainingDays: resolved.nextDayBuff.remainingDays + 1,
-        });
-      }
-
-      const nextQuarterlyNetProfit =
-        (state.quarterlyNetProfit ?? 0) +
-        settled.audit.operatingProfit +
-        settled.audit.eventCashDelta;
-
-      const nextCrisesSurvivedCount =
-        state.isEndless && isLargeEndlessCrisis && settled.nextCash >= 0
-          ? (state.crisesSurvivedCount ?? 0) + 1
-          : (state.crisesSurvivedCount ?? 0);
-
-      const kpiUpdate = evaluateDailyBoardKpi(
-        state,
-        settled.audit,
-        settled.nextRating,
-        settled.nextFacilityCondition,
-      );
-
-      const titleEval = evaluateEndlessTitlesUnlock(
-        {
-          ...state,
-          crisesSurvivedCount: nextCrisesSurvivedCount,
-          consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
-        },
-        settled.audit,
-      );
-
-      let nextBoardTrust = kpiUpdate.boardTrust;
-      let nextMaxBoardTrust = state.maxBoardTrust ?? ENDLESS_V2_BALANCE.initialBoardTrust;
-      if (titleEval.newlyUnlocked.includes('iron_gop_master')) {
-        nextMaxBoardTrust += 1;
-        nextBoardTrust += 1;
-      }
-
-      const titleAlerts: LocalizedText[] = titleEval.newlyUnlocked.map((id: EndlessTitleId) => ({
-        zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
-        en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
-      }));
-
-      return {
-        ...state,
-        phase: 'event_result',
-        rngState: resolved.rngState,
-        schedule: nextSchedule,
-        cash: settled.nextCash,
-        quarterlyNetProfit: nextQuarterlyNetProfit,
-        crisesSurvivedCount: nextCrisesSurvivedCount,
-        rolling15dStats: kpiUpdate.rolling15dStats,
-        consecutiveLossDays: kpiUpdate.consecutiveLossDays,
-        brandRedlineDays: kpiUpdate.brandRedlineDays,
-        boardTrust: nextBoardTrust,
-        maxBoardTrust: nextMaxBoardTrust,
-        lastGopMargin: kpiUpdate.lastGopMargin,
-        consecutiveHighGopChecks: kpiUpdate.consecutiveHighGopChecks,
-        consecutiveHighMemberShareDays: titleEval.nextConsecutiveHighMemberShareDays,
-        consecutiveTightropeDays: titleEval.nextConsecutiveTightropeDays,
-        activeEndlessTitles: titleEval.nextActiveTitles,
-        boardFireReason: kpiUpdate.firedReason,
-        morningAlerts: [...kpiUpdate.alerts, ...titleAlerts, ...settled.otaWeightUpdate.alerts],
-        rating: settled.nextRating,
-        otaScore: settled.nextOtaScore,
-        otaRelation: settled.nextOtaRelation,
-        otaWeight: settled.otaWeightUpdate.weightAfter,
-        lowOtaQuotaStreak: settled.otaWeightUpdate.nextLowOtaQuotaStreak,
-        highQuotaZeroOtaSalesStreak: settled.otaWeightUpdate.nextHighQuotaZeroOtaSalesStreak,
-        otaGoldContractDaysLeft: settled.otaWeightUpdate.nextGoldContractDaysLeft,
-        facilityCondition: settled.nextFacilityCondition,
-        fairPrice: settled.nextFairPrice,
-        memberPool: settled.nextMemberPool,
-        memberRoomNightsAcc: settled.nextMemberRoomNightsAcc,
-        otaThrottleImmunityLeft: Math.max(
-          0,
-          (state.otaThrottleImmunityLeft ?? 0) - (resolved.consumedOtaImmunity ? 1 : 0),
-        ),
-        bridgeLoan: nextLoan,
-        accountsReceivable: remainingReceivables,
-        deferredBills: remainingDeferredBills,
-        deferredCashQueue: nextDeferredCashQueue,
-        otaQuotaCommitment: nextOtaQuotaCommitment,
-        activeBuffs: nextActiveBuffs,
-        activeModifiers: nextModifiers,
-        lastEventResolution: resolved.resolution,
-        lastAudit: settled.audit,
-        history: [...state.history, settled.audit],
-        pendingBankruptcy: false,
-        adsWatchedCount: state.adsWatchedCount + (action.usedAd ? 1 : 0),
-        totalCommissionPaid: state.totalCommissionPaid + settled.audit.commission,
-        totalCommissionSaved:
-          state.totalCommissionSaved + settled.audit.commissionSavedByMembers,
-      };
     }
 
     case 'PROCEED_TO_AUDIT': {
@@ -802,6 +1556,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           ...state,
           phase: 'gameover',
           pendingBankruptcy: false,
+          autoOperateEnabled: false,
         };
       }
       return {
@@ -828,6 +1583,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         phase: 'gameover',
         pendingBankruptcy: false,
+        autoOperateEnabled: false,
       };
     }
 
@@ -837,22 +1593,16 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       const cfg = UPGRADES[action.upgradeId];
       if (!cfg || state.cash < cfg.cost) return state;
 
-      const maxPool = getMaxMemberPool(state);
-      const nextPool = cfg.memberPoolBonus
-        ? Math.min(maxPool, Math.round((state.memberPool + cfg.memberPoolBonus) * 10) / 10)
-        : state.memberPool;
-
       return {
         ...state,
         cash: state.cash - cfg.cost,
-        memberPool: nextPool,
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + cfg.cost,
         ownedUpgrades: [...state.ownedUpgrades, action.upgradeId],
       };
     }
 
     case 'RUN_EXPANSION': {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
-      const maxPool = getMaxMemberPool(state);
 
       if (action.expansionId === 'expand_rooms') {
         const level = Math.round((state.extraRooms ?? 0) / 5);
@@ -861,6 +1611,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         return {
           ...state,
           cash: state.cash - tier.cost,
+          quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + tier.cost,
           extraRooms: (state.extraRooms ?? 0) + tier.addRooms,
         };
       }
@@ -872,39 +1623,155 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         return {
           ...state,
           cash: state.cash - tier.cost,
+          quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + tier.cost,
           renovationLevel: level + 1,
           rating: roundRating(state.rating + tier.instantRating),
           facilityCondition: Math.min(100, Math.round((state.facilityCondition + 35) * 10) / 10),
         };
       }
 
-      if (action.expansionId === 'upgrade_restaurant') {
-        const level = state.restaurantLevel ?? 0;
-        const tier = RESTAURANT_TIERS[level];
-        if (!tier || state.cash < tier.cost) return state;
-        const nextPool = tier.instantMembers
-          ? Math.min(maxPool, Math.round((state.memberPool + tier.instantMembers) * 10) / 10)
-          : state.memberPool;
-        return {
-          ...state,
-          cash: state.cash - tier.cost,
-          restaurantLevel: level + 1,
-          memberPool: nextPool,
-        };
-      }
+      return state;
+    }
 
-      const level = state.branchCount ?? 0;
-      const tier = BRANCH_TIERS[level];
-      if (!tier || state.cash < tier.cost || state.rating < tier.minRating) return state;
-      const nextPool = Math.min(
-        maxPool,
-        Math.round((state.memberPool + tier.instantMembers) * 10) / 10,
+    case 'BUILD_FNB_RESTAURANT': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const cur = state.fnbState ?? DEFAULT_FNB_STATE;
+      if (cur.built || cur.constructionDaysLeft > 0) return state;
+      const cost = FNB_CONFIG.buildCapEx;
+      if (state.cash < cost) return state;
+
+      return {
+        ...state,
+        cash: Math.round(state.cash - cost),
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + cost,
+        fnbState: {
+          ...cur,
+          built: false,
+          constructionDaysLeft: FNB_CONFIG.buildDays,
+        },
+      };
+    }
+
+    case 'SET_FNB_CONFIG': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy
+      ) {
+        return state;
+      }
+      const cur = state.fnbState ?? DEFAULT_FNB_STATE;
+      if (!cur.built) return state;
+      return {
+        ...state,
+        fnbState: updateFnbSettings(cur, action.patch),
+      };
+    }
+
+    case 'OPEN_BRANCH': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const existing = state.branches ?? [];
+      const created = createBranchFromTarget(
+        action.targetId,
+        action.financingMode,
+        state.day,
+        existing,
+      );
+      if (!created || state.cash < created.upfrontCost) return state;
+
+      return {
+        ...state,
+        cash: Math.round(state.cash - created.upfrontCost),
+        branches: [...existing, created.branch],
+        deferredCashQueue: [...(state.deferredCashQueue ?? []), ...created.loanScheduleItems],
+      };
+    }
+
+    case 'START_BRANCH_EXPANSION': {
+      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
+      const existing = state.branches ?? [];
+      const target = existing.find((b) => b.id === action.branchId);
+      if (!target) return state;
+      const expanded = startBranchExpansion(target);
+      if (!expanded || state.cash < expanded.cost) return state;
+
+      return {
+        ...state,
+        cash: Math.round(state.cash - expanded.cost),
+        branches: existing.map((b) => (b.id === action.branchId ? expanded.nextBranch : b)),
+      };
+    }
+
+    case 'UPDATE_BRANCH_SETTINGS': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy
+      ) {
+        return state;
+      }
+      const existing = state.branches ?? [];
+      if (!existing.some((b) => b.id === action.branchId)) return state;
+      return {
+        ...state,
+        branches: existing.map((b) =>
+          b.id === action.branchId ? updateBranchSettings(b, action.patch) : b,
+        ),
+      };
+    }
+
+    case 'RESOLVE_BRANCH_DISPOSAL': {
+      if (
+        state.pendingBankruptcy ||
+        state.phase === 'gameover' ||
+        state.phase === 'victory' ||
+        state.phase === 'title'
+      ) {
+        return state;
+      }
+      const res = resolveBranchDisposal(state, action.branchId, action.option);
+      if (!res) return state;
+      const nextDisposal = res.nextBranches.find(
+        (b) =>
+          b.consecutiveLossDays >= BRANCH_CONFIG.disposalConsecutiveLossDays ||
+          b.cumulativeNetProfit <= BRANCH_CONFIG.disposalCumulativeLossThreshold,
       );
       return {
         ...state,
-        cash: state.cash - tier.cost,
-        branchCount: level + 1,
-        memberPool: nextPool,
+        cash: res.nextCash,
+        branches: res.nextBranches,
+        deferredCashQueue: res.nextDeferredCashQueue,
+        pendingBranchDisposalId: nextDisposal ? nextDisposal.id : null,
+        pendingBankruptcy: res.nextCash < 0,
+        morningAlerts: [...(state.morningAlerts ?? []), res.alert],
+      };
+    }
+
+    case 'START_MEMBER_APP_DEV': {
+      if (
+        (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
+        state.pendingBankruptcy
+      ) {
+        return state;
+      }
+      const cur = state.memberAppState ?? DEFAULT_MEMBER_APP_STATE;
+      if (cur.devInProgress) return state;
+      if (action.targetTier === 'v1_lite' && cur.tier !== 'none') return state;
+      if (action.targetTier === 'v2_native' && cur.tier === 'v2_native') return state;
+
+      const cost = getMemberAppDevCost(action.targetTier, cur.tier, state.personaId ?? 'auditor');
+      if (state.cash < cost) return state;
+      const devDays = getMemberAppDevDays(action.targetTier);
+
+      return {
+        ...state,
+        cash: Math.round(state.cash - cost),
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + cost,
+        memberAppState: {
+          ...cur,
+          devInProgress: {
+            targetTier: action.targetTier,
+            daysLeft: devDays,
+          },
+        },
       };
     }
 
@@ -981,6 +1848,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (state.cash < cost) return state;
 
       const nextCash = Math.round(state.cash - cost);
+      const nextCapEx = (state.quarterlyCapExSpent ?? 0) + cost;
       if (cfg.downtimeDays <= 0) {
         const nextCounts = {
           ...(state.upgradedRoomCounts ?? {}),
@@ -989,6 +1857,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         return {
           ...state,
           cash: nextCash,
+          quarterlyCapExSpent: nextCapEx,
           upgradedRoomCounts: nextCounts,
         };
       }
@@ -1006,6 +1875,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return {
         ...state,
         cash: nextCash,
+        quarterlyCapExSpent: nextCapEx,
         renovationDowntimeQueue: nextQueue,
       };
     }
@@ -1014,6 +1884,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
       const am = { ...(state.amenities ?? DEFAULT_AMENITIES) };
       let cost = 0;
+      let nextPoolPaid = state.amenityPoolCapExPaid ?? 0;
 
       if (action.amenityId === 'gym') {
         if (am.hasGym) return state;
@@ -1030,6 +1901,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         cost = AMENITY_CONFIG.poolOutdoor.capex;
         if (state.cash < cost) return state;
         am.poolTier = 'outdoor';
+        nextPoolPaid = cost;
       } else if (action.amenityId === 'pool_indoor') {
         if (am.poolTier === 'indoor_heated') return state;
         cost =
@@ -1038,6 +1910,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
             : AMENITY_CONFIG.poolIndoor.capex;
         if (state.cash < cost) return state;
         am.poolTier = 'indoor_heated';
+        nextPoolPaid =
+          (state.amenityPoolCapExPaid ?? 0) > 0
+            ? (state.amenityPoolCapExPaid ?? 0) + cost
+            : cost;
       } else {
         return state;
       }
@@ -1045,6 +1921,8 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return {
         ...state,
         cash: Math.round(state.cash - cost),
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + cost,
+        amenityPoolCapExPaid: nextPoolPaid,
         amenities: am,
       };
     }
@@ -1104,10 +1982,14 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         (state.phase !== 'audit' && state.phase !== 'morning' && state.phase !== 'decision') ||
         state.pendingBankruptcy ||
         isOtaLocked(state) ||
-        (state.otaGoldContractDaysLeft ?? 0) > 0
+        (state.otaGoldContractDaysLeft ?? 0) > 0 ||
+        (state.otaGoldContractCooldownDays ?? 0) > 0
       ) {
         return state;
       }
+      const signFee = getOtaGoldContractSignFee(state);
+      if (state.cash < signFee) return state;
+
       const auditPad = state.phase === 'audit' ? 1 : 0;
       const nextWeight = Math.max(
         OTA_WEIGHT_CONFIG.goldContractWeightFloor,
@@ -1140,6 +2022,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       }
       return {
         ...state,
+        cash: Math.round(state.cash - signFee),
         otaGoldContractDaysLeft: OTA_WEIGHT_CONFIG.goldContractDays + auditPad,
         otaWeight: nextWeight,
         currentDecision: nextDecision,
@@ -1150,8 +2033,11 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
       const replied = state.repliedReviewIndices ?? [];
       if (replied.includes(action.reviewIndex)) return state;
+      const reviews = state.lastAudit ? generateNightReviews(state, state.lastAudit) : [];
+      const tone = reviews[action.reviewIndex]?.tone ?? 'neutral';
+      const baseGain = tone === 'good' ? 0.01 : 0.03;
       const persona = PERSONAS[state.personaId ?? 'auditor'];
-      const gain = Math.round(0.04 * persona.reviewReplyBonusMultiplier * 100) / 100;
+      const gain = Math.round(baseGain * persona.reviewReplyBonusMultiplier * 100) / 100;
       return {
         ...state,
         rating: roundRating(state.rating + gain),
@@ -1161,15 +2047,16 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case 'RUN_FACILITY_MAINTENANCE': {
       if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
-      if (state.maintenanceUsedToday || state.cash < MAINTENANCE_COST || state.facilityCondition >= 100) {
-        return state;
-      }
+      if (state.maintenanceUsedToday || state.facilityCondition >= 100) return state;
+      const points = getNextMaintenancePoints(state.facilityCondition);
+      const cost = calculateRepairCost(state, points);
+      if (state.cash < cost) return state;
       return {
         ...state,
-        cash: state.cash - MAINTENANCE_COST,
+        cash: Math.round(state.cash - cost),
         facilityCondition: Math.min(
           100,
-          Math.round((state.facilityCondition + MAINTENANCE_RESTORE) * 10) / 10,
+          Math.round((state.facilityCondition + points) * 10) / 10,
         ),
         maintenanceUsedToday: true,
       };
@@ -1213,18 +2100,19 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
         en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
       }));
+      const idleThreshold = getScaledIdleCashThreshold(state);
       return {
         ...state,
         cash: nextCash,
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + cost,
+        starRepositioningPaidCapEx: cost,
         ownerValuation: nextOwnerValuation,
         hasStarRepositioning: true,
         facilityCondition: 100,
         activeEndlessTitles: titleEval.nextActiveTitles,
         morningAlerts: [...(state.morningAlerts ?? []), ...extraAlerts],
         idleCashDays:
-          nextCash <= ENDLESS_V2_BALANCE.idleCashThreshold || state.hasAnnexAcquired
-            ? 0
-            : state.idleCashDays ?? 0,
+          nextCash <= idleThreshold || state.hasAnnexAcquired ? 0 : state.idleCashDays ?? 0,
       };
     }
 
@@ -1268,10 +2156,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
         en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
       }));
+      const idleThreshold = getScaledIdleCashThreshold(state);
 
       return {
         ...state,
         cash: nextCash,
+        quarterlyCapExSpent: (state.quarterlyCapExSpent ?? 0) + downPayment,
         ownerValuation: nextOwnerValuation,
         hasAnnexAcquired: true,
         annexDebtRemaining: totalDebt,
@@ -1281,10 +2171,95 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         morningAlerts: [...(state.morningAlerts ?? []), ...extraAlerts],
         deferredCashQueue: [...(state.deferredCashQueue ?? []), ...scheduleItems],
         idleCashDays:
-          nextCash <= ENDLESS_V2_BALANCE.idleCashThreshold || state.hasStarRepositioning
-            ? 0
-            : state.idleCashDays ?? 0,
+          nextCash <= idleThreshold || state.hasStarRepositioning ? 0 : state.idleCashDays ?? 0,
       };
+    }
+
+    case 'TOGGLE_AUTO_OPERATE': {
+      if (state.pendingBankruptcy) return state;
+      const wantEnable =
+        action.enabled !== undefined ? action.enabled : !state.autoOperateEnabled;
+      if (!wantEnable) {
+        return {
+          ...state,
+          autoOperateEnabled: false,
+          lastAutoSkipSummary: null,
+        };
+      }
+      if (!canEnableAutoOperate(state)) return state;
+      if (state.phase !== 'morning' && state.phase !== 'decision' && state.phase !== 'audit') {
+        return state;
+      }
+      return {
+        ...state,
+        autoOperateEnabled: true,
+        lockedStrategy: buildLockedStrategyFromState(state),
+        autoCircuitBreakerAlert: null,
+      };
+    }
+
+    case 'SET_AUTO_STOP_BIG_MARKET': {
+      return {
+        ...state,
+        autoStopOnBigMarket: action.enabled,
+      };
+    }
+
+    case 'DISMISS_AUTO_ALERT': {
+      return {
+        ...state,
+        autoCircuitBreakerAlert: null,
+      };
+    }
+
+    case 'PAUSE_AUTO_OPERATE': {
+      if (state.phase === 'event_result') {
+        if (state.boardFireReason) {
+          return {
+            ...state,
+            phase: 'gameover',
+            pendingBankruptcy: false,
+            autoOperateEnabled: false,
+            lastAutoSkipSummary: null,
+          };
+        }
+        return {
+          ...state,
+          phase: 'audit',
+          pendingBankruptcy: state.cash < 0,
+          autoOperateEnabled: false,
+          lastAutoSkipSummary: null,
+        };
+      }
+      return {
+        ...state,
+        autoOperateEnabled: false,
+        lastAutoSkipSummary: null,
+      };
+    }
+
+    case 'RUN_AUTO_OPERATE_STEP': {
+      if (!canEnableAutoOperate(state) || state.pendingBankruptcy) return state;
+      const enabledState: GameState = state.autoOperateEnabled
+        ? state
+        : {
+            ...state,
+            autoOperateEnabled: true,
+            lockedStrategy: state.lockedStrategy ?? buildLockedStrategyFromState(state),
+          };
+      return executeAutoOperateLoop(enabledState);
+    }
+
+    case 'CONTINUE_AUTO_OPERATE': {
+      if (!canEnableAutoOperate(state) || state.pendingBankruptcy) return state;
+      const enabledState: GameState = state.autoOperateEnabled
+        ? state
+        : {
+            ...state,
+            autoOperateEnabled: true,
+            lockedStrategy: state.lockedStrategy ?? buildLockedStrategyFromState(state),
+          };
+      return executeAutoOperateLoop(enabledState);
     }
 
     case 'ENTER_ENDLESS_MODE': {
@@ -1301,135 +2276,53 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case 'CONFIRM_QUARTER_AUDIT': {
       if (state.phase !== 'quarter_audit' || !state.pendingQuarterAudit) return state;
       const auditReport = state.pendingQuarterAudit;
-      const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
       const nextDay = auditReport.nextDay;
       const nextQuarter = auditReport.nextQuarter;
 
-      const nextBuffs = state.activeBuffs
-        .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
-        .filter((b) => b.remainingDays > 0);
-      const nextModifiers = (state.activeModifiers ?? [])
-        .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
-        .filter((m) => m.remainingDays > 0);
-
-      let nextSchedule = [...state.schedule];
-      if (nextDay > nextSchedule.length) {
-        const startOfQuarter = (nextQuarter - 1) * 30 + 1;
-        const added = generateQuarterSchedule(state.seed, scenario, startOfQuarter, nextQuarter);
-        nextSchedule = [...nextSchedule, ...added.schedule];
-      }
-
-      const prevFreezeDays = state.memberCashflowFreezeDaysLeft ?? 0;
-      const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
-      const morningAlerts: LocalizedText[] = [];
-
-      let settledDeferredCash = 0;
-      let nextAnnexDebt = state.annexDebtRemaining ?? 0;
-      let nextAnnexPaid = state.annexInstallmentsPaid ?? 0;
-      let nextOwnerValuation = auditReport.ownerValuationAfter;
-      const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
-        if (item.dueDay <= nextDay) {
-          settledDeferredCash += item.amount;
-          if (item.kind === 'annex_mortgage') {
-            nextAnnexPaid += 1;
-            nextAnnexDebt = Math.max(0, nextAnnexDebt - Math.abs(item.amount));
-            nextOwnerValuation += ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
-          }
-          const absFmt = Math.abs(item.amount).toLocaleString();
-          morningAlerts.push({
-            zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
-            en: `${item.amount >= 0 ? '💰 Scheduled Credit' : '🏦 Scheduled Debit'} (${item.labelI18n?.en ?? item.label ?? `D${nextDay}`}): ${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
-          });
-          return false;
-        }
-        return true;
-      });
-
-      const nextCash = Math.round(auditReport.retainedCash + settledDeferredCash);
-
-      if (prevFreezeDays > 0 && nextFreezeDays === 0) {
-        morningAlerts.push({
-          zh: '💳 会员储值卡冻结期结束：今日起自有会员住店恢复正常现金入账！',
-          en: '💳 Prepaid Card freeze ended: direct member stays yield full cash again today!',
-        });
-      }
-
-      let nextOtaCommitment = state.otaQuotaCommitment ?? null;
-      if (nextOtaCommitment && nextDay > nextOtaCommitment.endDay) {
-        nextOtaCommitment = null;
-        morningAlerts.push({
-          zh: '🤝 OTA 季度房源保底对赌期顺利履约结束，今日起恢复全部控房自由！',
-          en: '🤝 OTA quota guarantee period completed cleanly—full room allocation freedom restored!',
-        });
-      }
-
-      const renoAdvance = advanceRenovationQueue(
-        state.renovationDowntimeQueue,
-        state.upgradedRoomCounts,
+      const overnight = advanceDayOvernightEffects(
+        state,
+        auditReport.retainedCash,
+        auditReport.ownerValuationAfter,
+        [],
         nextDay,
-        getTotalRooms(state),
+        nextQuarter,
+        true,
       );
-      morningAlerts.push(...renoAdvance.alerts);
-
-      const dormantEval = evaluateDormantMemberDecay(
-        state.memberPool,
-        state.daysSinceLastMemberPromo ?? 0,
-        Boolean(state.marketingUsedToday),
-      );
-      if (dormantEval.decayedMembers > 0) {
-        morningAlerts.push({
-          zh: `📉 连续 10 天未投入会员促销维护，沉睡会员自然流失 ${dormantEval.decayedMembers} 人。`,
-          en: `📉 10 days without member promo caused ${dormantEval.decayedMembers} dormant members to churn.`,
-        });
-      }
-
-      const nextMemberPromoCooldown = Math.max(0, (state.memberPromoCooldown ?? 0) - 1);
-      const nextOtaCpcBoostDaysLeft = Math.max(0, (state.otaCpcBoostDaysLeft ?? 0) - 1);
-      const nextOtaCpcCooldownDays = Math.max(0, (state.otaCpcCooldownDays ?? 0) - 1);
-      const nextOtaGoldContractDaysLeft = Math.max(0, (state.otaGoldContractDaysLeft ?? 0) - 1);
-
-      const titleEval = evaluateEndlessTitlesUnlock({
-        ...state,
-        isEndless: true,
-        ownerValuation: nextOwnerValuation,
-        annexDebtRemaining: nextAnnexDebt,
-        annexInstallmentsPaid: nextAnnexPaid,
-      });
-      for (const id of titleEval.newlyUnlocked) {
-        morningAlerts.push({
-          zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
-          en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
-        });
-      }
 
       return prepareQuarterTransition(
         state,
         nextDay,
         nextQuarter,
-        nextSchedule,
-        nextBuffs,
-        nextModifiers,
+        overnight.nextSchedule,
+        overnight.nextBuffs,
+        overnight.nextModifiers,
         {
-          cash: nextCash,
-          ownerValuation: nextOwnerValuation,
+          cash: overnight.nextCash,
+          ownerValuation: overnight.nextOwnerValuation,
           quarterlyNetProfit: 0,
+          quarterlyCapExSpent: 0,
           pendingQuarterAudit: null,
-          annexDebtRemaining: nextAnnexDebt,
-          annexInstallmentsPaid: nextAnnexPaid,
-          activeEndlessTitles: titleEval.nextActiveTitles,
-          memberCashflowFreezeDaysLeft: nextFreezeDays,
-          deferredCashQueue: remainingDeferredCash,
-          otaQuotaCommitment: nextOtaCommitment,
-          memberPool: dormantEval.nextMemberPool,
-          daysSinceLastMemberPromo: dormantEval.nextDaysSincePromo,
-          memberPromoCooldown: nextMemberPromoCooldown,
+          annexDebtRemaining: overnight.nextAnnexDebt,
+          annexInstallmentsPaid: overnight.nextAnnexPaid,
+          branches: overnight.nextBranches,
+          fnbState: overnight.nextFnbState,
+          memberAppState: overnight.nextAppState,
+          memberAppJustLaunchedDay: overnight.nextAppJustLaunchedDay,
+          activeEndlessTitles: overnight.nextActiveEndlessTitles,
+          memberCashflowFreezeDaysLeft: overnight.nextFreezeDays,
+          deferredCashQueue: overnight.remainingDeferredCash,
+          otaQuotaCommitment: overnight.nextOtaCommitment,
+          memberPool: overnight.nextMemberPool,
+          daysSinceLastMemberPromo: overnight.nextDaysSincePromo,
+          memberPromoCooldown: overnight.nextMemberPromoCooldown,
           memberPromoCountQuarter: 0,
-          otaCpcBoostDaysLeft: nextOtaCpcBoostDaysLeft,
-          otaCpcCooldownDays: nextOtaCpcCooldownDays,
-          otaGoldContractDaysLeft: nextOtaGoldContractDaysLeft,
-          upgradedRoomCounts: renoAdvance.nextCounts,
-          renovationDowntimeQueue: renoAdvance.nextQueue,
-          morningAlerts,
+          otaCpcBoostDaysLeft: overnight.nextOtaCpcBoostDaysLeft,
+          otaCpcCooldownDays: overnight.nextOtaCpcCooldownDays,
+          otaGoldContractDaysLeft: overnight.nextOtaGoldContractDaysLeft,
+          otaGoldContractCooldownDays: overnight.nextOtaGoldContractCooldownDays,
+          upgradedRoomCounts: overnight.nextUpgradedRoomCounts,
+          renovationDowntimeQueue: overnight.nextRenovationQueue,
+          morningAlerts: overnight.morningAlerts,
           pendingBankruptcy: false,
         },
       );
@@ -1478,221 +2371,19 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         pendingQuarterAudit: null,
         pendingQuarterBriefing: null,
         pendingBankruptcy: false,
+        autoOperateEnabled: false,
       };
     }
 
     case 'ADVANCE_NEXT_DAY': {
-      if (state.phase !== 'audit' || state.pendingBankruptcy) return state;
-
-      if (!state.isEndless && state.day >= MAX_DAYS) {
-        return {
-          ...state,
-          phase: 'victory',
-          currentEvent: null,
-        };
+      if (
+        state.phase !== 'audit' ||
+        state.pendingBankruptcy ||
+        Boolean(state.pendingBranchDisposalId)
+      ) {
+        return state;
       }
-
-      const idleEval = evaluateIdleCashAssessment(state);
-      if (idleEval.firedReason) {
-        return {
-          ...state,
-          cash: idleEval.nextCash,
-          ownerValuation: idleEval.nextOwnerValuation,
-          boardTrust: idleEval.nextBoardTrust,
-          idleCashDays: idleEval.nextIdleCashDays,
-          boardFireReason: idleEval.firedReason,
-          morningAlerts: idleEval.alerts,
-          phase: 'gameover',
-          pendingBankruptcy: false,
-        };
-      }
-
-      const nextDay = state.day + 1;
-      const nextQuarter = Math.floor((nextDay - 1) / 30) + 1;
-
-      const isEndlessQuarterBoundary = state.isEndless && (nextDay - 1) % 30 === 0;
-      if (isEndlessQuarterBoundary) {
-        const postIdleState: GameState = {
-          ...state,
-          cash: idleEval.nextCash,
-          ownerValuation: idleEval.nextOwnerValuation,
-          boardTrust: idleEval.nextBoardTrust,
-          idleCashDays: idleEval.nextIdleCashDays,
-        };
-        const auditReport = computeQuarterAudit(
-          postIdleState,
-          state.quarter,
-          nextQuarter,
-          nextDay,
-        );
-        return {
-          ...postIdleState,
-          phase: 'quarter_audit',
-          pendingQuarterAudit: auditReport,
-          morningAlerts: idleEval.alerts,
-          pendingBankruptcy: false,
-        };
-      }
-
-      const nextBuffs = state.activeBuffs
-        .map((b) => ({ ...b, remainingDays: b.remainingDays - 1 }))
-        .filter((b) => b.remainingDays > 0);
-      const nextModifiers = (state.activeModifiers ?? [])
-        .map((m) => ({ ...m, remainingDays: m.remainingDays - 1 }))
-        .filter((m) => m.remainingDays > 0);
-
-      const scenario = SCENARIOS[state.scenarioId ?? 'old_town'];
-      let nextSchedule = state.schedule;
-      if (nextDay > nextSchedule.length) {
-        const startOfQuarter = (nextQuarter - 1) * 30 + 1;
-        const added = generateQuarterSchedule(state.seed, scenario, startOfQuarter, nextQuarter);
-        nextSchedule = [...nextSchedule, ...added.schedule];
-      }
-
-      // Daily countdown for prepaid member cashflow freeze
-      const prevFreezeDays = state.memberCashflowFreezeDaysLeft ?? 0;
-      const nextFreezeDays = Math.max(0, prevFreezeDays - 1);
-
-      // Morning notifications & deferred cash settlements landing on nextDay
-      const morningAlerts: LocalizedText[] = [...idleEval.alerts];
-      let settledDeferredCash = 0;
-      let nextAnnexDebt = state.annexDebtRemaining ?? 0;
-      let nextAnnexPaid = state.annexInstallmentsPaid ?? 0;
-      let nextOwnerValuation = idleEval.nextOwnerValuation;
-      const remainingDeferredCash = (state.deferredCashQueue ?? []).filter((item) => {
-        if (item.dueDay <= nextDay) {
-          settledDeferredCash += item.amount;
-          if (item.kind === 'annex_mortgage') {
-            nextAnnexPaid += 1;
-            nextAnnexDebt = Math.max(0, nextAnnexDebt - Math.abs(item.amount));
-            nextOwnerValuation += ENDLESS_V2_BALANCE.annexInstallmentValuationBonus;
-          }
-          const absFmt = Math.abs(item.amount).toLocaleString();
-          morningAlerts.push({
-            zh: `${item.amount >= 0 ? '💰 到期回款入账' : '🏦 到期款项自动扣款'}（${item.labelI18n?.zh ?? item.label ?? `D${nextDay}`}）：${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
-            en: `${item.amount >= 0 ? '💰 Scheduled Credit' : '🏦 Scheduled Debit'} (${item.labelI18n?.en ?? item.label ?? `D${nextDay}`}): ${item.amount >= 0 ? '+' : '-'}¥${absFmt}`,
-          });
-          return false;
-        }
-        return true;
-      });
-      const nextCash = Math.round(idleEval.nextCash + settledDeferredCash);
-
-      if (prevFreezeDays > 0 && nextFreezeDays === 0) {
-        morningAlerts.push({
-          zh: '💳 会员储值卡冻结期结束：今日起自有会员住店恢复正常现金入账！',
-          en: '💳 Prepaid Card freeze ended: direct member stays yield full cash again today!',
-        });
-      }
-
-      let nextOtaCommitment = state.otaQuotaCommitment ?? null;
-      if (nextOtaCommitment && nextDay > nextOtaCommitment.endDay) {
-        nextOtaCommitment = null;
-        morningAlerts.push({
-          zh: '🤝 OTA 季度房源保底对赌期顺利履约结束，今日起恢复全部控房自由！',
-          en: '🤝 OTA quota guarantee period completed cleanly—full room allocation freedom restored!',
-        });
-      }
-
-      const renoAdvance = advanceRenovationQueue(
-        state.renovationDowntimeQueue,
-        state.upgradedRoomCounts,
-        nextDay,
-        getTotalRooms(state),
-      );
-      morningAlerts.push(...renoAdvance.alerts);
-
-      const dormantEval = evaluateDormantMemberDecay(
-        state.memberPool,
-        state.daysSinceLastMemberPromo ?? 0,
-        Boolean(state.marketingUsedToday),
-      );
-      if (dormantEval.decayedMembers > 0) {
-        morningAlerts.push({
-          zh: `📉 连续 10 天未投入会员促销维护，沉睡会员自然流失 ${dormantEval.decayedMembers} 人。`,
-          en: `📉 10 days without member promo caused ${dormantEval.decayedMembers} dormant members to churn.`,
-        });
-      }
-
-      const nextMemberPromoCooldown = Math.max(0, (state.memberPromoCooldown ?? 0) - 1);
-      const nextMemberPromoCountQuarter =
-        nextQuarter > (state.quarter ?? 1) ? 0 : (state.memberPromoCountQuarter ?? 0);
-      const nextOtaCpcBoostDaysLeft = Math.max(0, (state.otaCpcBoostDaysLeft ?? 0) - 1);
-      const nextOtaCpcCooldownDays = Math.max(0, (state.otaCpcCooldownDays ?? 0) - 1);
-      const nextOtaGoldContractDaysLeft = Math.max(0, (state.otaGoldContractDaysLeft ?? 0) - 1);
-
-      const titleEval = evaluateEndlessTitlesUnlock({
-        ...state,
-        ownerValuation: nextOwnerValuation,
-        annexDebtRemaining: nextAnnexDebt,
-        annexInstallmentsPaid: nextAnnexPaid,
-      });
-      for (const id of titleEval.newlyUnlocked) {
-        morningAlerts.push({
-          zh: `🏆 解锁无尽称号【${ENDLESS_TITLES[id].name.zh}】：${ENDLESS_TITLES[id].proTag.zh}`,
-          en: `🏆 Endless Title Unlocked [${ENDLESS_TITLES[id].name.en}]: ${ENDLESS_TITLES[id].proTag.en}`,
-        });
-      }
-
-      let nextInflation = state.inflationMultiplier ?? 1;
-      let nextBillInflation = state.billInflationMultiplier ?? 1;
-      let pendingBriefing = state.pendingQuarterBriefing;
-
-      if (nextQuarter > (state.quarter ?? 1)) {
-        nextInflation = Number(Math.pow(ENDLESS_FC_INFLATION_RATE, nextQuarter - 1).toFixed(4));
-        nextBillInflation = Number(Math.pow(ENDLESS_BILL_INFLATION_RATE, nextQuarter - 1).toFixed(4));
-        pendingBriefing = buildQuarterBriefing(
-          state,
-          nextQuarter,
-          nextDay,
-          nextInflation,
-          nextBillInflation,
-        );
-      }
-
-      const preliminaryState: GameState = {
-        ...state,
-        phase: 'morning',
-        day: nextDay,
-        quarter: nextQuarter,
-        cash: nextCash,
-        ownerValuation: nextOwnerValuation,
-        boardTrust: idleEval.nextBoardTrust,
-        idleCashDays: idleEval.nextIdleCashDays,
-        annexDebtRemaining: nextAnnexDebt,
-        annexInstallmentsPaid: nextAnnexPaid,
-        activeEndlessTitles: titleEval.nextActiveTitles,
-        inflationMultiplier: nextInflation,
-        billInflationMultiplier: nextBillInflation,
-        schedule: nextSchedule,
-        activeBuffs: nextBuffs,
-        activeModifiers: nextModifiers,
-        pendingQuarterBriefing: pendingBriefing,
-        memberCashflowFreezeDaysLeft: nextFreezeDays,
-        deferredCashQueue: remainingDeferredCash,
-        otaQuotaCommitment: nextOtaCommitment,
-        memberPool: dormantEval.nextMemberPool,
-        daysSinceLastMemberPromo: dormantEval.nextDaysSincePromo,
-        memberPromoCooldown: nextMemberPromoCooldown,
-        memberPromoCountQuarter: nextMemberPromoCountQuarter,
-        otaCpcBoostDaysLeft: nextOtaCpcBoostDaysLeft,
-        otaCpcCooldownDays: nextOtaCpcCooldownDays,
-        otaGoldContractDaysLeft: nextOtaGoldContractDaysLeft,
-        upgradedRoomCounts: renoAdvance.nextCounts,
-        renovationDowntimeQueue: renoAdvance.nextQueue,
-        morningAlerts,
-        pendingBankruptcy: nextCash < 0,
-        currentEvent: null,
-        lastEventResolution: null,
-        marketingUsedToday: null,
-        repliedReviewIndices: [],
-        maintenanceUsedToday: false,
-      };
-
-      return {
-        ...preliminaryState,
-        currentDecision: computeDefaultDecisionForDay(preliminaryState),
-      };
+      return advanceOneMorningDay(state);
     }
 
     default:

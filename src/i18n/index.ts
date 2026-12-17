@@ -164,4 +164,21 @@ export const UI_TEXT = {
   memberPromoQuotaLabel: { zh: '本季次数', en: 'Quarter Limit' },
   pointsFreeRoomsBadge: { zh: '🎁 积分免房兑换', en: '🎁 Points Free Rooms' },
   publicPassToggle: { zh: '对外售卖居民月卡', en: 'Public Monthly Pass' },
+
+  // Phase 2: F&B, Chain Branches, POMEC, Member App R&D & Auto-Operate
+  fnbTab: { zh: '西餐厅', en: 'Dining' },
+  trevparLabel: { zh: 'TRevPAR', en: 'TRevPAR' },
+  memberAppTitle: { zh: '自有会员体系 / App 研发', en: 'Direct Loyalty & App R&D' },
+  memberAppBuildV1Btn: { zh: '研发会员 App', en: 'Build Loyalty App' },
+  memberAppUpgradeV2Btn: { zh: '升级独立 App', en: 'Upgrade Native App' },
+  memberAppLockedHint: {
+    zh: '需先研发上线【基础会员小程序】后解锁直订留房与招募',
+    en: 'Develop Lite Loyalty App first to unlock direct member allocations & promos',
+  },
+  autoOperateBtn: { zh: '⚡ 策略托管', en: '⚡ Auto-Operate' },
+  autoOperateUnlockHint: { zh: '第 4 天起解锁策略托管', en: 'Unlocks Day 4' },
+  autoStopBigMarketLabel: { zh: '大行情/台风自动暂停', en: 'Pause on Peak / Storm' },
+  continueAutoOperateBtn: { zh: '继续托管营业 →', en: 'Continue Auto-Operate →' },
+  pauseAutoOperateBtn: { zh: '暂停托管 · 调整策略', en: 'Pause · Adjust Strategy' },
+  pomecBreakdownBtn: { zh: '资产拆解', en: 'Breakdown' },
 } as const;

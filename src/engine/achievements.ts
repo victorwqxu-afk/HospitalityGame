@@ -66,7 +66,7 @@ export function evaluateAchievements(state: GameState): AchievementStatus[] {
       titleI18n: { zh: '美食金招牌', en: 'Bistro Signature' },
       conditionText: '开设精品西餐厅',
       conditionI18n: { zh: '开设精品西餐厅', en: 'Open the boutique bistro' },
-      unlocked: (state.restaurantLevel ?? 0) >= 1,
+      unlocked: Boolean(state.fnbState?.built || (state.restaurantLevel ?? 0) >= 1),
     },
     {
       id: 'design_landmark',
@@ -84,7 +84,7 @@ export function evaluateAchievements(state: GameState): AchievementStatus[] {
       titleI18n: { zh: '连锁起航', en: 'Chain Operator' },
       conditionText: '开出至少 1 家连锁分店',
       conditionI18n: { zh: '开出至少 1 家分店', en: 'Launch at least 1 branch' },
-      unlocked: (state.branchCount ?? 0) >= 1,
+      unlocked: (state.branches?.length ?? 0) >= 1 || (state.branchCount ?? 0) >= 1,
     },
     {
       id: 'endless_q2',

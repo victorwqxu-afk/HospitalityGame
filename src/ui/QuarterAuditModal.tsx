@@ -70,8 +70,24 @@ export function QuarterAuditModal({ audit, onConfirm }: QuarterAuditModalProps) 
                 ¥{audit.cashBeforeAudit.toLocaleString()}
               </td>
             </tr>
+            {(audit.capExTaxDeduction ?? 0) > 0 && (
+              <tr>
+                <td>
+                  {lang === 'en'
+                    ? `CapEx Tax Shield (50% of ¥${(audit.quarterlyCapExSpent ?? 0).toLocaleString()} CapEx)`
+                    : `资本开支 50% 抵税折旧（当季实投 ¥${(audit.quarterlyCapExSpent ?? 0).toLocaleString()}）`}
+                </td>
+                <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: '#0369a1' }}>
+                  -¥{audit.capExTaxDeduction.toLocaleString()}
+                </td>
+              </tr>
+            )}
             <tr>
-              <td>{lang === 'en' ? 'Corporate Income Tax (25% of Profit)' : '企业所得税（本季净利润 25%）'}</td>
+              <td>
+                {lang === 'en'
+                  ? `Corporate Income Tax (25% of ¥${(audit.taxableProfit ?? Math.max(0, audit.quarterlyNetProfit)).toLocaleString()})`
+                  : `企业所得税（应税净利 ¥${(audit.taxableProfit ?? Math.max(0, audit.quarterlyNetProfit)).toLocaleString()} × 25%）`}
+              </td>
               <td className="tabular" style={{ textAlign: 'right', fontWeight: 700, color: 'var(--coral)' }}>
                 -¥{audit.corporateTax.toLocaleString()}
               </td>

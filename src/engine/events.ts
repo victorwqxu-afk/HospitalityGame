@@ -5,6 +5,7 @@ import {
   computeDynamicCrisisPenalty,
   computeDynamicStaffBonusDemand,
 } from '../data/endlessV2';
+import { FNB_EVENTS } from '../data/fnbConfig';
 import { PERSONAS } from '../data/personas';
 import { getRoomUpgradeBonuses } from '../data/roomUpgrades';
 import { SCENARIOS, type LocalizedText, type ScenarioEvent } from '../data/scenarios';
@@ -13,6 +14,7 @@ import { isOtaLocked, type ResolvedDayEffects, EMPTY_RESOLVED_EFFECTS } from './
 import { endlessMilestoneToGameEvent, pickEndlessMilestoneEvent } from './endlessSystem';
 import { fallbackHintFromEffects, getGeneralEventEn } from './eventsI18n';
 import { getTotalRooms } from './expansions';
+import { MEMBER_APP_EVENTS } from './memberAppSystem';
 import { nextFloat } from './rng';
 import type {
   ActiveBuff,
@@ -1223,7 +1225,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     category: 'opportunity',
     story:
       '本地坐拥百万粉丝的餐饮挑剔评委悄悄订座你家一楼西餐厅，大堂经理一眼认出了他！',
-    isEligible: (s) => (s.restaurantLevel ?? 0) >= 1,
+    isEligible: (s) => Boolean(s.fnbState?.built) || (s.restaurantLevel ?? 0) >= 1,
     choices: [
       {
         id: 'chef_tasting',
@@ -1265,7 +1267,7 @@ export const DAILY_EVENTS: GameEvent[] = [
     category: 'opportunity',
     story:
       '看到栖梧公馆开出分店形成连锁规模，一家科技公司行政总监主动上门洽谈多城差旅直采储值！',
-    isEligible: (s) => (s.branchCount ?? 0) >= 1,
+    isEligible: (s) => (s.branches?.length ?? 0) >= 1 || (s.branchCount ?? 0) >= 1,
     choices: [
       {
         id: 'sign_vip_alliance',
@@ -1895,11 +1897,20 @@ export function pickDailyEvent(state: GameState): {
     enrichGeneralEvent,
   );
   const amenityEvents = AMENITY_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
+  const fnbEvents = FNB_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
+  const memberAppEvents = MEMBER_APP_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state));
   const endlessV2Events = state.isEndless
     ? ENDLESS_V2_CRISIS_EVENTS.filter((ev) => !ev.isEligible || ev.isEligible(state))
     : [];
 
-  const allEligible = [...scenarioEvents, ...generalEvents, ...amenityEvents, ...endlessV2Events];
+  const allEligible = [
+    ...scenarioEvents,
+    ...generalEvents,
+    ...amenityEvents,
+    ...fnbEvents,
+    ...memberAppEvents,
+    ...endlessV2Events,
+  ];
   const unusedEligible = allEligible.filter((ev) => !state.usedEventIds.includes(ev.id));
   const pool = unusedEligible.length > 0 ? unusedEligible : allEligible;
 
@@ -1914,6 +1925,8 @@ export function pickDailyEvent(state: GameState): {
           : 1;
     if (ev.isScenarioExclusive) base *= 1.8;
     if (ev.id.startsWith('amenity_')) base *= 1.6;
+    if (ev.id === 'fnb_premade_scandal' || ev.id === 'fnb_gourmet_award') base *= 4.0;
+    else if (ev.id.startsWith('fnb_') || ev.id.startsWith('app_')) base *= 2.0;
     if (ev.id.startsWith('endless_')) base *= 2.2;
     if (
       state.isEndless &&
@@ -2021,11 +2034,15 @@ export function resolveEventChoice(
   consumedOtaImmunity: boolean;
   setNextDayCondition?: MarketConditionId;
   isLargeEndlessCrisis: boolean;
+  grantFnbAward: boolean;
+  resetFnbPremadeRisk: boolean;
+  switchFnbToFresh: boolean;
   rngState: number;
 } {
   let rngState = state.rngState;
   const roomUpg = getRoomUpgradeBonuses(state, getTotalRooms(state));
-  const hasSoundproofing = state.ownedUpgrades.includes('soundproofing') || roomUpg.immuneNoise;
+  const hasSoundproofing =
+    (state.ownedUpgrades as string[]).includes('soundproofing') || roomUpg.immuneNoise;
   const isNoiseEvent = NOISE_EVENT_IDS.has(event.id);
   const persona = PERSONAS[state.personaId ?? 'auditor'];
   const titleMods = getEndlessTitleModifiers(state);
@@ -2070,43 +2087,54 @@ export function resolveEventChoice(
     hasSoundproofing,
   );
 
-  // V2 Endless dynamic proportional crisis penalties
-  const isLargeEndlessCrisis = Boolean(state.isEndless && event.category === 'crisis');
-  if (isLargeEndlessCrisis && !usedAd) {
+  // V2 Endless dynamic proportional crisis penalties (restricted to major compliance/PR/pipe/bonus crises)
+  const PROPORTIONAL_ENDLESS_CRISIS_IDS = new Set([
+    'endless_staff_bonus_demand',
+    'endless_compliance_rectify',
+    'endless_pr_burst_crisis',
+  ]);
+  const isEndlessCrisis = Boolean(state.isEndless && event.category === 'crisis');
+  const isLargeEndlessCrisis = Boolean(
+    isEndlessCrisis && PROPORTIONAL_ENDLESS_CRISIS_IDS.has(event.id),
+  );
+  if (isEndlessCrisis && !usedAd) {
     if (applied.dayEffects.eventCashDelta < 0) {
-      if (event.id === 'endless_staff_bonus_demand') {
-        const fullDemand = computeDynamicStaffBonusDemand(state);
-        applied.dayEffects.eventCashDelta =
-          choice.id === 'negotiate_half_bonus'
-            ? -Math.round(fullDemand * 0.55)
-            : -fullDemand;
-      } else if (
-        event.id === 'endless_compliance_rectify' ||
-        event.id === 'endless_pr_burst_crisis' ||
-        applied.dayEffects.eventCashDelta <= -1000
-      ) {
-        const kind: 'compliance' | 'pr' | 'hardware' =
-          event.id === 'endless_pr_burst_crisis' ||
-          event.id.includes('pr') ||
-          event.id.includes('review') ||
-          event.id.includes('viral') ||
-          event.id.includes('media')
-            ? 'pr'
-            : event.id === 'endless_compliance_rectify' ||
-                event.id.includes('audit') ||
-                event.id.includes('inspect') ||
-                event.id.includes('fire')
-              ? 'compliance'
-              : 'hardware';
-        const fullPenalty = computeDynamicCrisisPenalty(state, kind);
-        const isPartial =
-          choice.id.includes('partial') ||
-          choice.id.includes('seal') ||
-          applied.dayEffects.unavailableRoomsToday > 0 ||
-          applied.newModifiers.some((m) => (m.tempClosedRooms ?? 0) > 0);
-        applied.dayEffects.eventCashDelta = isPartial
-          ? -Math.round(fullPenalty * 0.55)
-          : -fullPenalty;
+      if (isLargeEndlessCrisis) {
+        if (event.id === 'endless_staff_bonus_demand') {
+          const fullDemand = computeDynamicStaffBonusDemand(state);
+          applied.dayEffects.eventCashDelta =
+            choice.id === 'negotiate_half_bonus'
+              ? -Math.round(fullDemand * 0.55)
+              : -fullDemand;
+        } else {
+          const kind: 'compliance' | 'pr' | 'hardware' =
+            event.id === 'endless_pr_burst_crisis' ||
+            event.id.includes('pr') ||
+            event.id.includes('review') ||
+            event.id.includes('viral') ||
+            event.id.includes('media') ||
+            event.id.includes('food_poisoning')
+              ? 'pr'
+              : event.id === 'endless_compliance_rectify' ||
+                  event.id.includes('audit') ||
+                  event.id.includes('inspect') ||
+                  event.id.includes('fire')
+                ? 'compliance'
+                : 'hardware';
+          const fullPenalty = computeDynamicCrisisPenalty(state, kind);
+          const isPartial =
+            choice.id.includes('partial') ||
+            choice.id.includes('seal') ||
+            applied.dayEffects.unavailableRoomsToday > 0 ||
+            applied.newModifiers.some((m) => (m.tempClosedRooms ?? 0) > 0);
+          applied.dayEffects.eventCashDelta = isPartial
+            ? -Math.round(fullPenalty * 0.55)
+            : -fullPenalty;
+        }
+      } else {
+        applied.dayEffects.eventCashDelta = Math.round(
+          applied.dayEffects.eventCashDelta * (state.inflationMultiplier ?? 1),
+        );
       }
     }
     if (titleMods.staffMoraleSensitive && applied.dayEffects.ratingDelta < 0) {
@@ -2250,6 +2278,17 @@ export function resolveEventChoice(
     });
     summaryTags.push(`明日：${applied.nextDayBuff.label}`);
   }
+  if (effectiveSpec.grantFnbAward) {
+    modifierTags.push({ zh: '🏅 荣登城市美食推荐榜', en: '🏅 Listed in City Bistro Guide' });
+    summaryTags.push('🏅 荣登美食推荐榜');
+  }
+  if (effectiveSpec.switchFnbToFresh) {
+    modifierTags.push({ zh: '🥗 餐厅切换为冷链现做', en: '🥗 Switched F&B to Fresh Cold-Chain' });
+    summaryTags.push('🥗 切为冷链现做');
+  } else if (effectiveSpec.resetFnbPremadeRisk) {
+    modifierTags.push({ zh: '🧹 料理包舆情风控清零', en: '🧹 Reset Premade Scandal Risk' });
+    summaryTags.push('🧹 风险清零');
+  }
   if (summaryTags.length === 0) {
     modifierTags.push({ zh: '安稳过关', en: 'Smooth Resolution' });
     summaryTags.push('安稳过关');
@@ -2303,6 +2342,9 @@ export function resolveEventChoice(
     consumedOtaImmunity,
     setNextDayCondition: applied.setNextDayCondition,
     isLargeEndlessCrisis,
+    grantFnbAward: Boolean(effectiveSpec.grantFnbAward),
+    resetFnbPremadeRisk: Boolean(effectiveSpec.resetFnbPremadeRisk),
+    switchFnbToFresh: Boolean(effectiveSpec.switchFnbToFresh),
     rngState,
   };
 }

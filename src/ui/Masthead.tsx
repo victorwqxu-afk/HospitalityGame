@@ -249,10 +249,17 @@ export function Masthead({
         </div>
 
         <div className="hud-right-tools">
+          {state.autoOperateEnabled && (
+            <span id="hud-auto-operate-badge" className="pill lime tabular" style={{ fontSize: '10px' }}>
+              ⚡ {lang === 'en' ? 'Auto' : '托管中'}
+            </span>
+          )}
           <span className="pill cyan tabular">
             {totalRooms}
             {lang === 'en' ? 'R' : '间'}
-            {state.branchCount > 0 ? `·${state.branchCount}${lang === 'en' ? 'B' : '分店'}` : ''}
+            {(state.branches?.length ?? 0) > 0
+              ? `·${state.branches.length}${lang === 'en' ? 'B' : '分店'}`
+              : ''}
           </span>
           {state.isEndless && (
             <button

@@ -158,7 +158,9 @@ export function FinalReport({
         <article className="glass-card" id="final-endless-titles-card">
           <div className="card-row-between" style={{ marginBottom: '6px' }}>
             <span className="kicker">👑 {pickText(UI_TEXT.endlessTitlesSection, lang)}</span>
-            <span className="pill gold-owner tabular">{report.activeEndlessTitles.length}/6</span>
+            <span className="pill gold-owner tabular">
+              {report.activeEndlessTitles.length}/{Object.keys(ENDLESS_TITLES).length}
+            </span>
           </div>
           <div className="ach-grid">
             {report.activeEndlessTitles.map((titleId) => {

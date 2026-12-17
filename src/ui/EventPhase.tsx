@@ -1,4 +1,10 @@
-import type { EventChoice, EventResolution, GameEvent } from '../engine/types';
+import type {
+  AutoSkipSummary,
+  BoardFireReason,
+  EventChoice,
+  EventResolution,
+  GameEvent,
+} from '../engine/types';
 import { pickText, UI_TEXT } from '../i18n';
 import { useMetaStore } from '../store/useMetaStore';
 
@@ -8,8 +14,14 @@ interface EventPhaseProps {
   event: GameEvent;
   resolution: EventResolution | null;
   adBusy: boolean;
+  autoOperateEnabled?: boolean;
+  lastAutoSkipSummary?: AutoSkipSummary | null;
+  boardFireReason?: BoardFireReason | null;
+  cash?: number;
   onSelectChoice: (choice: EventChoice) => void;
   onProceedToAudit: () => void;
+  onContinueAutoOperate?: () => void;
+  onPauseAutoOperate?: () => void;
 }
 
 const CATEGORY_BADGES = {
@@ -25,8 +37,14 @@ export function EventPhase({
   event,
   resolution,
   adBusy,
+  autoOperateEnabled = false,
+  lastAutoSkipSummary = null,
+  boardFireReason = null,
+  cash = 0,
   onSelectChoice,
   onProceedToAudit,
+  onContinueAutoOperate,
+  onPauseAutoOperate,
 }: EventPhaseProps) {
   const lang = useMetaStore((s) => s.language);
   const cat = CATEGORY_BADGES[event.category];
@@ -39,6 +57,29 @@ export function EventPhase({
   const eventTitle = event.titleI18n ? pickText(event.titleI18n, lang) : event.title;
   const eventStory = event.storyI18n ? pickText(event.storyI18n, lang) : event.story;
 
+  const autoSkipBanner =
+    lastAutoSkipSummary && lastAutoSkipSummary.daysSkipped > 0 ? (
+      <div
+        id="auto-skip-summary-banner"
+        className="glass-card cyan-edge"
+        style={{ padding: '7px 10px', background: '#f0f9ff' }}
+      >
+        <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#0369a1' }}>
+          {lang === 'en'
+            ? `⚡ Auto-Operate Summary (D${lastAutoSkipSummary.startDay}–D${lastAutoSkipSummary.endDay} · ${lastAutoSkipSummary.daysSkipped} quiet day(s))`
+            : `⚡ 策略托管快报（D${lastAutoSkipSummary.startDay}–D${lastAutoSkipSummary.endDay} · 跳过 ${lastAutoSkipSummary.daysSkipped} 天静默营业）`}
+        </div>
+        <div
+          className="tabular"
+          style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.4 }}
+        >
+          {lang === 'en'
+            ? `Op Profit ${lastAutoSkipSummary.totalOperatingProfit >= 0 ? '+' : ''}¥${lastAutoSkipSummary.totalOperatingProfit.toLocaleString()} · Net Cash ${lastAutoSkipSummary.totalNetCashChange >= 0 ? '+' : ''}¥${lastAutoSkipSummary.totalNetCashChange.toLocaleString()} · Rep ${lastAutoSkipSummary.ratingDelta >= 0 ? '+' : ''}${lastAutoSkipSummary.ratingDelta.toFixed(2)}★ · Cond ${lastAutoSkipSummary.facilityDelta >= 0 ? '+' : ''}${lastAutoSkipSummary.facilityDelta.toFixed(1)}%`
+            : `累计营业净利 ${lastAutoSkipSummary.totalOperatingProfit >= 0 ? '+' : ''}¥${lastAutoSkipSummary.totalOperatingProfit.toLocaleString()} · 现金 ${lastAutoSkipSummary.totalNetCashChange >= 0 ? '+' : ''}¥${lastAutoSkipSummary.totalNetCashChange.toLocaleString()} · 口碑 ${lastAutoSkipSummary.ratingDelta >= 0 ? '+' : ''}${lastAutoSkipSummary.ratingDelta.toFixed(2)}★ · 设施 ${lastAutoSkipSummary.facilityDelta >= 0 ? '+' : ''}${lastAutoSkipSummary.facilityDelta.toFixed(1)}%`}
+        </div>
+      </div>
+    ) : null;
+
   if (mode === 'event_result' && resolution) {
     const outText = resolution.outcomeTextI18n
       ? pickText(resolution.outcomeTextI18n, lang)
@@ -46,9 +87,13 @@ export function EventPhase({
     const choiceText = resolution.choiceLabelI18n
       ? pickText(resolution.choiceLabelI18n, lang)
       : resolution.choiceLabel;
+    const canContinueAuto =
+      autoOperateEnabled && !boardFireReason && cash >= 0 && onContinueAutoOperate && onPauseAutoOperate;
 
     return (
       <section className="dock-body phase-enter">
+        {autoSkipBanner}
+
         <article className={`glass-card ${cardClass}`}>
           <div className="card-row-between" style={{ marginBottom: '6px' }}>
             <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -98,18 +143,17 @@ export function EventPhase({
               const label = pickText(tag, lang);
               const isNeg =
                 label.includes(' -') ||
-                label.includes('限流') ||
+                label.includes('扣') ||
                 label.includes('停售') ||
-                label.includes('罚') ||
-                label.includes('penalty') ||
-                label.includes('Throttle') ||
                 label.includes('Closed');
               const isPos =
                 label.includes(' +') ||
-                label.includes('免疫') ||
-                label.includes('Immunity') ||
-                label.includes('延期') ||
-                label.includes('Deferred');
+                label.includes('免死') ||
+                label.includes('回款') ||
+                label.includes('美食') ||
+                label.includes('冷链') ||
+                label.includes('Receivable') ||
+                label.includes('Immunity');
               return (
                 <span
                   key={idx}
@@ -122,20 +166,45 @@ export function EventPhase({
           </div>
         </article>
 
-        <button
-          id="proceed-to-audit-btn"
-          type="button"
-          className="btn-lime"
-          onClick={onProceedToAudit}
-        >
-          {pickText(UI_TEXT.proceedToAuditBtn, lang)}
-        </button>
+        {canContinueAuto ? (
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              id="continue-auto-operate-btn"
+              type="button"
+              className="btn-lime"
+              style={{ flex: '1 1 60%' }}
+              onClick={onContinueAutoOperate}
+            >
+              {pickText(UI_TEXT.continueAutoOperateBtn, lang)}
+            </button>
+            <button
+              id="pause-auto-operate-btn"
+              type="button"
+              className="btn-ghost"
+              style={{ flex: '1 1 35%' }}
+              onClick={onPauseAutoOperate}
+            >
+              {pickText(UI_TEXT.pauseAutoOperateBtn, lang)}
+            </button>
+          </div>
+        ) : (
+          <button
+            id="proceed-to-audit-btn"
+            type="button"
+            className="btn-lime"
+            onClick={onProceedToAudit}
+          >
+            {pickText(UI_TEXT.proceedToAuditBtn, lang)}
+          </button>
+        )}
       </section>
     );
   }
 
   return (
     <section className="dock-body phase-enter">
+      {autoSkipBanner}
+
       <article className={`glass-card ${cardClass}`}>
         <div className="card-row-between" style={{ marginBottom: '6px' }}>
           <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>

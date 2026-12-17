@@ -1,9 +1,18 @@
 import type { AmenitiesState, PoolTier } from '../data/amenities';
+import type { BranchInstance } from '../data/branchConfig';
+import type { FnbState } from '../data/fnbConfig';
 import type { PersonaId } from '../data/personas';
 import type { RenovationDowntimeItem, RoomUpgradeId } from '../data/roomUpgrades';
 import type { LocalizedText, ScenarioId } from '../data/scenarios';
 
-export type { AmenitiesState, PoolTier, RenovationDowntimeItem, RoomUpgradeId };
+export type {
+  AmenitiesState,
+  BranchInstance,
+  FnbState,
+  PoolTier,
+  RenovationDowntimeItem,
+  RoomUpgradeId,
+};
 
 export type Difficulty = 'standard' | 'hard' | 'hell';
 
@@ -25,7 +34,8 @@ export type EndlessTitleId =
   | 'iron_gop_master'
   | 'ota_terminator'
   | 'tightrope_tycoon'
-  | 'black_swan_defuser';
+  | 'black_swan_defuser'
+  | 'big_tech_rival';
 
 export type BoardFireReason =
   | 'gop_trust_zero'
@@ -142,7 +152,8 @@ export interface DeferredCashItem {
   dueDay: number;
   label?: string;
   labelI18n?: LocalizedText;
-  kind?: 'annex_mortgage' | 'bridge_loan' | 'other';
+  kind?: 'annex_mortgage' | 'bridge_loan' | 'branch_loan' | 'other';
+  branchId?: string;
 }
 
 export interface QuarterAuditReport {
@@ -150,6 +161,9 @@ export interface QuarterAuditReport {
   nextQuarter: number;
   nextDay: number;
   quarterlyNetProfit: number;
+  quarterlyCapExSpent: number;
+  capExTaxDeduction: number;
+  taxableProfit: number;
   cashBeforeAudit: number;
   corporateTax: number;
   cashAfterTax: number;
@@ -190,13 +204,7 @@ export interface BridgeLoan {
   dueDay: number;
 }
 
-export type UpgradeId =
-  | 'mattress'
-  | 'smart_laundry'
-  | 'lobby_coffee'
-  | 'soundproofing'
-  | 'vip_lounge'
-  | 'direct_miniapp';
+export type UpgradeId = 'smart_laundry' | 'lobby_coffee' | 'vip_lounge';
 
 export interface UpgradeConfig {
   id: UpgradeId;
@@ -252,6 +260,9 @@ export interface EventEffectSpec {
   otaTrafficMultToday?: number;
   demandMultToday?: number;
   otaCommissionDeltaToday?: number;
+  grantFnbAward?: boolean;
+  resetFnbPremadeRisk?: boolean;
+  switchFnbToFresh?: boolean;
   grantBuff?: ActiveBuff;
   setNextDayCondition?: MarketConditionId;
   nextDayBuff?: ActiveBuff;
@@ -348,11 +359,50 @@ export interface RatingReason {
   delta: number;
 }
 
-export type ExpansionActionId =
-  | 'expand_rooms'
-  | 'renovate_rooms'
-  | 'upgrade_restaurant'
-  | 'open_branch';
+export type ExpansionActionId = 'expand_rooms' | 'renovate_rooms';
+
+export type MemberAppTier = 'none' | 'v1_lite' | 'v2_native';
+
+export interface MemberAppState {
+  tier: MemberAppTier;
+  devInProgress: {
+    targetTier: 'v1_lite' | 'v2_native';
+    daysLeft: number;
+  } | null;
+  pendingInitialMembers: number;
+}
+
+export interface LockedStrategy {
+  roomPrice: number;
+  otaShareRatio: number;
+  staffMode: StaffingMode;
+}
+
+export interface AutoSkipSummary {
+  daysSkipped: number;
+  startDay: number;
+  endDay: number;
+  totalNetCashChange: number;
+  totalOperatingProfit: number;
+  ratingDelta: number;
+  facilityDelta: number;
+  memberDelta: number;
+  alerts: LocalizedText[];
+}
+
+export type AutoCircuitBreakerReason =
+  | 'low_cash_buffer'
+  | 'consecutive_loss_3d'
+  | 'low_rating'
+  | 'low_facility'
+  | 'big_market_day'
+  | 'member_app_launched';
+
+export interface AutoCircuitBreakerAlert {
+  reason: AutoCircuitBreakerReason;
+  day: number;
+  message: LocalizedText;
+}
 
 export interface DailyAuditResult {
   day: number;
@@ -384,6 +434,11 @@ export interface DailyAuditResult {
   commission: number;
   commissionSavedByMembers: number;
   restaurantProfit: number;
+  fnbRevenue: number;
+  fnbCost: number;
+  fnbSpoilageLoss: number;
+  fnbNetProfit: number;
+  trevPAR: number;
   branchProfit: number;
   ancillaryProfit: number;
   amenityRevenue: number;
@@ -392,8 +447,11 @@ export interface DailyAuditResult {
   grossRevenue: number;
   turnoverRent: number;
   ffeReserve: number;
+  engineeringFee: number;
+  memberAppItOpex: number;
   crmMaintenanceCost: number;
   memberPerkCost: number;
+  memberPerkUnitCost: number;
   amenityOpex: number;
   pointsFreeRooms: number;
   pointsRedemptionLostRevenue: number;
@@ -453,6 +511,9 @@ export interface GameState {
   cash: number;
   ownerValuation: number;
   quarterlyNetProfit: number;
+  quarterlyCapExSpent: number;
+  starRepositioningPaidCapEx: number;
+  amenityPoolCapExPaid: number;
   boardTrust: number;
   maxBoardTrust: number;
   consecutiveLossDays: number;
@@ -468,6 +529,7 @@ export interface GameState {
   consecutiveHighGopChecks: number;
   consecutiveHighMemberShareDays: number;
   consecutiveTightropeDays: number;
+  consecutiveZeroOtaDays: number;
   crisesSurvivedCount: number;
   activeEndlessTitles: EndlessTitleId[];
   pendingQuarterAudit: QuarterAuditReport | null;
@@ -481,6 +543,7 @@ export interface GameState {
   otaCpcBoostDaysLeft: number;
   otaCpcCooldownDays: number;
   otaGoldContractDaysLeft: number;
+  otaGoldContractCooldownDays: number;
   facilityCondition: number;
   fairPrice: number;
   memberPool: number;
@@ -492,6 +555,16 @@ export interface GameState {
   renovationLevel: number;
   restaurantLevel: number;
   branchCount: number;
+  fnbState: FnbState;
+  branches: BranchInstance[];
+  pendingBranchDisposalId: string | null;
+  memberAppState: MemberAppState;
+  memberAppJustLaunchedDay: number;
+  autoOperateEnabled: boolean;
+  autoStopOnBigMarket: boolean;
+  lockedStrategy: LockedStrategy | null;
+  lastAutoSkipSummary: AutoSkipSummary | null;
+  autoCircuitBreakerAlert: AutoCircuitBreakerAlert | null;
   otaThrottleImmunityLeft: number;
   schedule: DaySchedule[];
   ownedUpgrades: UpgradeId[];
