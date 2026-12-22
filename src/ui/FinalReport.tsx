@@ -10,20 +10,24 @@ import { SparklineChart } from './SparklineChart';
 
 interface FinalReportProps {
   state: GameState;
-  isTapTap: boolean;
+  showLeaderboard: boolean;
+  showAchievements: boolean;
   onEnterEndless: () => void;
   onRestart: () => void;
   onBackToTitle: () => void;
   onOpenLeaderboard: () => void;
+  onOpenAchievements: () => void;
 }
 
 export function FinalReport({
   state,
-  isTapTap,
+  showLeaderboard,
+  showAchievements,
   onEnterEndless,
   onRestart,
   onBackToTitle,
   onOpenLeaderboard,
+  onOpenAchievements,
 }: FinalReportProps) {
   const lang = useMetaStore((s) => s.language);
   const endlessRec = useMetaStore((s) => s.endlessRecords[state.scenarioId]);
@@ -49,7 +53,7 @@ export function FinalReport({
           <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', alignItems: 'center' }}>
             <span className={`pill ${report.isVictory ? 'lime' : 'coral'}`}>{statusBadge}</span>
             <span className="pill cyan">
-              {pickText(scenario.name, lang)} · {persona.icon} {pickText(persona.name, lang)}
+              🏨 {state.hotelName || '栖梧公馆'} · {pickText(scenario.name, lang)} · {persona.icon} {pickText(persona.name, lang)}
             </span>
           </div>
           <span className="tabular" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
@@ -247,7 +251,7 @@ export function FinalReport({
             {pickText(UI_TEXT.restartSameBtn, lang)}
           </button>
 
-          {isTapTap && (
+          {showLeaderboard && (
             <button
               id="final-leaderboard-btn"
               type="button"
@@ -256,6 +260,18 @@ export function FinalReport({
               onClick={onOpenLeaderboard}
             >
               {lang === 'en' ? 'Leaderboard' : 'TapTap 排行榜'}
+            </button>
+          )}
+
+          {showAchievements && (
+            <button
+              id="final-achievements-btn"
+              type="button"
+              className="btn-ghost"
+              style={{ flex: 1 }}
+              onClick={onOpenAchievements}
+            >
+              {pickText(UI_TEXT.tapAchievementsBtn, lang)}
             </button>
           )}
 

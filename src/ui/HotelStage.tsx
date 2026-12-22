@@ -402,7 +402,9 @@ export function HotelStage({
               ) : null}
             </div>
 
-            <div className="lobby-doors">REVPAR</div>
+            <div className="lobby-doors" title={state.hotelName || '栖梧公馆'}>
+              {state.hotelName || '栖梧公馆'}
+            </div>
 
             <div style={{ minWidth: '72px', textAlign: 'right' }}>
               {fnbBuilt ? (

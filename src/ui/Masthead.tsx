@@ -81,8 +81,8 @@ export function Masthead({
               : `D${String(state.day).padStart(2, '0')}/${MAX_DAYS}`}
           </span>
           <span className="hud-weekday">{weekdayLabel}</span>
-          <span className="pill hud-scenario-pill" style={{ fontSize: '10px' }}>
-            {persona.icon} {pickText(scenario.name, lang)}
+          <span className="pill hud-scenario-pill" style={{ fontSize: '10px' }} title={pickText(scenario.name, lang)}>
+            {persona.icon} {state.hotelName || pickText(scenario.name, lang)}
           </span>
           {state.isEndless && (
             <span className="pill amber tabular" title={pickText(UI_TEXT.inflationShort, lang)}>

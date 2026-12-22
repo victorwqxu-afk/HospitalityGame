@@ -12,6 +12,13 @@ import type {
   PlatformLoginResult,
   RewardedAdResult,
 } from './types';
+import {
+  createTapServicesController,
+  resolveTapLeaderboardId,
+  type TapAchievementManager,
+  type TapCloudSaveManager,
+  type TapFileSystemManager,
+} from './taptapServices';
 
 export interface TapErrorPayload {
   errno?: number | string;
@@ -50,6 +57,7 @@ export interface TapLeaderboardManager {
   }): void | Promise<unknown>;
   openLeaderboard(params: {
     leaderboardId: string;
+    collection?: 'public' | 'friends';
     callback?: TapLeaderboardCallback;
   }): void | Promise<unknown>;
 }
@@ -64,6 +72,7 @@ export interface TapMenuButtonRect {
 }
 
 export interface TapGlobal {
+  env?: { USER_DATA_PATH?: string };
   checkSession?: (opts: {
     success?: () => void;
     fail?: (err?: TapErrorPayload) => void;
@@ -75,6 +84,9 @@ export interface TapGlobal {
   createRewardedVideoAd?: (opts: {
     orientation?: 'portrait' | 'landscape';
   }) => TapRewardedVideoAd;
+  getCloudSaveManager?: () => TapCloudSaveManager;
+  getFileSystemManager?: () => TapFileSystemManager;
+  createAchievementManager?: (opts?: { toastEnable?: boolean }) => TapAchievementManager;
   getLeaderboardManager?: () => TapLeaderboardManager;
   requestReview?: (opts?: {
     success?: (res?: unknown) => void;
@@ -95,11 +107,7 @@ export interface TapTapAdapterOptions {
 }
 
 function getConfiguredLeaderboardId(options?: TapTapAdapterOptions): string {
-  if (options?.leaderboardId !== undefined) {
-    return options.leaderboardId.trim();
-  }
-  const raw = import.meta.env?.VITE_TAPTAP_LEADERBOARD_ID;
-  return typeof raw === 'string' ? raw.trim() : '';
+  return resolveTapLeaderboardId(options?.leaderboardId);
 }
 
 function extractTapErrorCode(err: TapErrorPayload | unknown): number | undefined {
@@ -131,6 +139,7 @@ function resolveViewportOrientation(): 'portrait' | 'landscape' {
 
 export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBridge {
   const leaderboardId = getConfiguredLeaderboardId(options);
+  const services = createTapServicesController();
   let rewardedAd: TapRewardedVideoAd | null = null;
   let rewardedAdOrientation: 'portrait' | 'landscape' | null = null;
   let reviewRequested = false;
@@ -152,11 +161,17 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
       rewardedAd = null;
     }
     // Official TapTap H5 docs: H5 Mini Games MUST omit adUnitId and pass orientation only
-    rewardedAd = window.tap.createRewardedVideoAd({
-      orientation: desiredOrientation,
-    });
-    rewardedAdOrientation = desiredOrientation;
-    return rewardedAd;
+    try {
+      rewardedAd = window.tap.createRewardedVideoAd({
+        orientation: desiredOrientation,
+      });
+      rewardedAdOrientation = desiredOrientation;
+      return rewardedAd;
+    } catch {
+      rewardedAd = null;
+      rewardedAdOrientation = null;
+      return null;
+    }
   };
 
   const invokeTapLogin = (): Promise<PlatformLoginResult> => {
@@ -339,12 +354,48 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
       return loadLocalRecords();
     },
 
+    canOpenLeaderboard(): boolean {
+      try {
+        return (
+          Boolean(leaderboardId) &&
+          typeof window !== 'undefined' &&
+          typeof window.tap?.getLeaderboardManager === 'function'
+        );
+      } catch {
+        return false;
+      }
+    },
+
+    canOpenAchievements(): boolean {
+      return services.canAchievements();
+    },
+
+    canUseCloudSave(): boolean {
+      return services.canCloudSave();
+    },
+
+    loadCloudSnapshot() {
+      return services.loadCloudSnapshot();
+    },
+
+    saveCloudSnapshot(payload, summary, playtimeSec) {
+      return services.saveCloudSnapshot(payload, summary, playtimeSec);
+    },
+
+    unlockAchievement(key) {
+      return services.unlockAchievement(key);
+    },
+
+    openAchievements() {
+      return services.openAchievements();
+    },
+
     async submitLeaderboardScore(score: number): Promise<boolean> {
       if (!leaderboardId) return false;
       const manager = typeof window !== 'undefined' ? window.tap?.getLeaderboardManager?.() : undefined;
       if (!manager) return false;
 
-      const normalizedScore = Math.max(0, Math.round(score));
+      const normalizedScore = Math.max(0, Math.trunc(score));
 
       return new Promise<boolean>((resolve) => {
         let settled = false;
@@ -387,6 +438,7 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
         try {
           const maybePromise = manager.openLeaderboard({
             leaderboardId,
+            collection: 'public',
             callback: {
               onSuccess: () => settle(true),
               onFailure: () => settle(false),
@@ -436,15 +488,22 @@ export function createTapTapAdapter(options?: TapTapAdapterOptions): PlatformBri
           typeof window !== 'undefined'
             ? window.tap?.getMenuButtonBoundingClientRect?.()
             : undefined;
-        if (rect && typeof rect.bottom === 'number' && Number.isFinite(rect.bottom) && rect.bottom > 0) {
-          const topPx = Math.ceil(rect.bottom + 8);
-          const rightPx =
+        if (
+          rect &&
+          typeof rect.bottom === 'number' &&
+          Number.isFinite(rect.bottom) &&
+          rect.bottom > 0 &&
+          rect.bottom <= 140
+        ) {
+          const topPx = Math.max(36, Math.min(96, Math.ceil(rect.bottom + 8)));
+          const rawRight =
             typeof rect.left === 'number' &&
             Number.isFinite(rect.left) &&
             typeof window !== 'undefined' &&
             window.innerWidth > rect.left
               ? Math.ceil(window.innerWidth - rect.left + 10)
               : 108;
+          const rightPx = Math.max(84, Math.min(140, rawRight));
           return { topPx, rightPx };
         }
       } catch {

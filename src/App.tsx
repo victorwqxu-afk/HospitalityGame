@@ -16,7 +16,7 @@ import type {
 } from './engine/types';
 import type { PersonaId } from './data/personas';
 import type { ScenarioId } from './data/scenarios';
-import { pickText } from './i18n';
+import { pickText, UI_TEXT } from './i18n';
 import { getPlatformBridge } from './platform';
 import type { RewardedAdResult } from './platform';
 import { getSavedLocalRun, useGameStore } from './store/useGameStore';
@@ -122,7 +122,10 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   const lastCelebratedAuditDayRef = useRef<number>(0);
   const popupCounterRef = useRef<number>(0);
   const unlockedAchievementIdsRef = useRef<Set<string>>(new Set());
+  const unlockedTapAchIdsRef = useRef<Set<string>>(new Set());
   const loginTriggeredRef = useRef(false);
+  const runStartTimeRef = useRef<number>(Date.now());
+  const lastCloudSyncMetaKeyRef = useRef<string>('');
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -165,6 +168,8 @@ export function App({ layoutMode = 'auto' }: AppProps) {
 
   const platform = useMemo(() => getPlatformBridge(requestMockAd), [requestMockAd]);
   const isTapTap = platform.env === 'taptap';
+  const showLeaderboard = platform.canOpenLeaderboard();
+  const showAchievements = platform.canOpenAchievements();
   const resolvedLayoutMode: 'desktop' | 'mobile' =
     layoutMode === 'auto' ? autoLayoutMode : layoutMode;
   const [capsuleInsets, setCapsuleInsets] = useState(() => platform.getCapsuleSafeInsets());
@@ -187,8 +192,38 @@ export function App({ layoutMode = 'auto' }: AppProps) {
   useEffect(() => {
     if (!isTapTap || loginTriggeredRef.current) return;
     loginTriggeredRef.current = true;
-    void platform.ensureLogin();
-  }, [isTapTap, platform]);
+    void (async () => {
+      const loginRes = await platform.ensureLogin();
+      if (!loginRes.loggedIn || !platform.canUseCloudSave()) return;
+      const cloud = await platform.loadCloudSnapshot();
+      // Redline 1: empty or failed cloud save NEVER overwrites local progress
+      if (!cloud) return;
+      let restoredSomething = false;
+      if (cloud.meta && typeof cloud.meta === 'object') {
+        const metaChanged = useMetaStore
+          .getState()
+          .mergeCloudMeta(cloud.meta as Parameters<ReturnType<typeof useMetaStore.getState>['mergeCloudMeta']>[0]);
+        if (metaChanged) restoredSomething = true;
+      }
+      if (cloud.activeRun && typeof cloud.activeRun === 'object') {
+        const localRun = platform.loadRun();
+        const cloudRun = cloud.activeRun;
+        const cloudBeatsLocal =
+          !localRun ||
+          cloudRun.day > localRun.day ||
+          (cloudRun.day === localRun.day &&
+            (cloudRun.history?.length ?? 0) > (localRun.history?.length ?? 0));
+        if (cloudBeatsLocal) {
+          platform.saveRun(cloudRun);
+          setSavedRun(cloudRun);
+          restoredSomething = true;
+        }
+      }
+      if (restoredSomething) {
+        showToast(pickText(UI_TEXT.tapCloudSavedToast, lang));
+      }
+    })();
+  }, [isTapTap, platform, showToast, lang]);
 
   useEffect(() => {
     if (state.phase === 'title') {
@@ -197,6 +232,26 @@ export function App({ layoutMode = 'auto' }: AppProps) {
       setSavedRun(platform.loadRun());
       return;
     }
+
+    const syncTapAchievements = () => {
+      if (!platform.canOpenAchievements()) return;
+      const checks: Array<[Parameters<typeof platform.unlockAchievement>[0], boolean]> = [
+        ['survive_month', (state.phase === 'victory' && state.cash >= 0) || (state.isEndless && state.day >= 31)],
+        ['star_reposition', Boolean(state.hasStarRepositioning)],
+        ['annex_acquired', Boolean(state.hasAnnexAcquired)],
+        ['chain_empire', (state.branches?.length ?? 0) >= 1],
+        ['gourmet_bistro', Boolean(state.fnbState?.hasGourmetAward)],
+        ['million_valuation', (state.ownerValuation ?? 0) >= 2_000_000],
+      ];
+      for (const [key, met] of checks) {
+        if (met && !unlockedTapAchIdsRef.current.has(key)) {
+          if (platform.unlockAchievement(key)) {
+            unlockedTapAchIdsRef.current.add(key);
+          }
+        }
+      }
+    };
+    syncTapAchievements();
 
     if (state.phase !== 'gameover') {
       const newlyUnlocked = evaluateAchievements(state).filter(
@@ -230,6 +285,8 @@ export function App({ layoutMode = 'auto' }: AppProps) {
       }
     }
 
+    const playtimeSec = Math.max(0, Math.floor((Date.now() - runStartTimeRef.current) / 1000));
+
     if (state.phase === 'gameover' || state.phase === 'victory') {
       platform.clearRun();
       setSavedRun(null);
@@ -246,6 +303,19 @@ export function App({ layoutMode = 'auto' }: AppProps) {
         ];
         recordRunOutcome(report, state, unlockedTitles);
         void platform.submitLeaderboardScore(report.score, report.avgRevPAR);
+        if (platform.canUseCloudSave()) {
+          const metaSnap = useMetaStore.getState().exportSnapshot();
+          void platform.saveCloudSnapshot(
+            {
+              version: 1,
+              updatedAt: Date.now(),
+              activeRun: null,
+              meta: metaSnap as unknown as Record<string, unknown>,
+            },
+            `${state.hotelName || '栖梧公馆'} D${report.daysSurvived} ${report.grade}`,
+            playtimeSec,
+          );
+        }
         if (state.phase === 'victory' && !state.isEndless) {
           void platform.requestReview();
         }
@@ -254,6 +324,23 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     }
 
     platform.saveRun(state);
+    if (platform.canUseCloudSave() && (state.phase === 'audit' || state.phase === 'quarter_start')) {
+      const metaKey = `${state.seed}_${state.day}_${state.phase}`;
+      if (lastCloudSyncMetaKeyRef.current !== metaKey) {
+        lastCloudSyncMetaKeyRef.current = metaKey;
+        const metaSnap = useMetaStore.getState().exportSnapshot();
+        void platform.saveCloudSnapshot(
+          {
+            version: 1,
+            updatedAt: Date.now(),
+            activeRun: state,
+            meta: metaSnap as unknown as Record<string, unknown>,
+          },
+          `${state.hotelName || '栖梧公馆'} D${state.day} ¥${state.cash}`,
+          playtimeSec,
+        );
+      }
+    }
   }, [state, platform, spawnPopup, showToast, lang, recordRunOutcome, unlockEndlessTitles]);
 
   useEffect(() => {
@@ -309,12 +396,15 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     scenarioId: ScenarioId;
     personaId: PersonaId;
     difficulty: Difficulty;
+    hotelName?: string;
   }) => {
     clearSimTimers();
     setIsSimulating(false);
     lastCelebratedAuditDayRef.current = 0;
     recordedEndSeedRef.current = null;
     unlockedAchievementIdsRef.current = new Set();
+    runStartTimeRef.current = Date.now();
+    lastCloudSyncMetaKeyRef.current = '';
     platform.clearRun();
     playTick();
     startNewGame(opts);
@@ -538,6 +628,13 @@ export function App({ layoutMode = 'auto' }: AppProps) {
     }
   };
 
+  const handleOpenAchievements = () => {
+    const ok = platform.openAchievements();
+    if (!ok) {
+      showToast(lang === 'en' ? 'TapTap client only' : '成就仅在 TapTap 客户端内可用');
+    }
+  };
+
   const isWizard = state.phase === 'title';
   const isEnd = state.phase === 'gameover' || state.phase === 'victory';
   const inActiveRun = !isWizard && !isEnd;
@@ -572,9 +669,12 @@ export function App({ layoutMode = 'auto' }: AppProps) {
             layoutMode={resolvedLayoutMode}
             savedRun={savedRun}
             isTapTap={isTapTap}
+            showLeaderboard={showLeaderboard}
+            showAchievements={showAchievements}
             onLaunch={handleLaunchRun}
             onContinueRun={handleContinueRun}
             onOpenLeaderboard={handleOpenLeaderboard}
+            onOpenAchievements={handleOpenAchievements}
           />
         )}
 
@@ -663,6 +763,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                     lastAutoSkipSummary={state.lastAutoSkipSummary}
                     boardFireReason={state.boardFireReason}
                     cash={state.cash}
+                    hotelName={state.hotelName}
                     onSelectChoice={handleSelectEventChoice}
                     onProceedToAudit={() => {
                       playTick();
@@ -713,7 +814,8 @@ export function App({ layoutMode = 'auto' }: AppProps) {
         {isEnd && (
           <FinalReport
             state={state}
-            isTapTap={platform.env === 'taptap'}
+            showLeaderboard={showLeaderboard}
+            showAchievements={showAchievements}
             onEnterEndless={() => {
               playUpgradeBuilt();
               enterEndlessMode();
@@ -723,6 +825,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
                 scenarioId: state.scenarioId,
                 personaId: state.personaId,
                 difficulty: state.difficulty,
+                hotelName: state.hotelName,
               })
             }
             onBackToTitle={() => {
@@ -730,6 +833,7 @@ export function App({ layoutMode = 'auto' }: AppProps) {
               resetToTitle();
             }}
             onOpenLeaderboard={handleOpenLeaderboard}
+            onOpenAchievements={handleOpenAchievements}
           />
         )}
 

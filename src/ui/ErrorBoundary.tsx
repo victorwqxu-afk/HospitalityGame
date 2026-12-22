@@ -9,8 +9,14 @@ interface ErrorBoundaryState {
 }
 
 const SAVE_KEYS_TO_RESET = [
+  'revpar_tycoon_active_run_v6',
+  'revpar_tycoon_active_run_v5',
+  'revpar_tycoon_active_run_v4',
   'revpar_tycoon_active_run_v3',
   'revpar_tycoon_active_run_v2',
+  'revpar_tycoon_meta_v2',
+  'revpar_tycoon_meta_v1',
+  'revpar_tycoon_hall_of_fame_v2',
 ] as const;
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {

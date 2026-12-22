@@ -1,4 +1,5 @@
 import type { AdPlacement, GameState, HallOfFameRecord } from '../engine/types';
+import type { CloudSavePayload, TapAchievementKey } from './taptapServices';
 
 export interface RewardedAdResult {
   rewarded: boolean;
@@ -31,6 +32,17 @@ export interface PlatformBridge {
   clearRun(): void;
   saveBestRecord(record: HallOfFameRecord): HallOfFameRecord[];
   loadBestRecords(): HallOfFameRecord[];
+  canOpenLeaderboard(): boolean;
+  canOpenAchievements(): boolean;
+  canUseCloudSave(): boolean;
+  loadCloudSnapshot(): Promise<CloudSavePayload | null>;
+  saveCloudSnapshot(
+    payload: CloudSavePayload,
+    summary: string,
+    playtimeSec: number,
+  ): Promise<boolean>;
+  unlockAchievement(key: TapAchievementKey): boolean;
+  openAchievements(): boolean;
   submitLeaderboardScore(score: number, avgRevPAR: number): Promise<boolean>;
   openLeaderboard(): Promise<boolean>;
   requestReview(): Promise<boolean>;

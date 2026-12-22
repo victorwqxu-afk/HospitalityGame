@@ -508,6 +508,7 @@ export interface GameState {
   baseFcPerDay: number;
   baseBillDayAmount: number;
   baseOtaCommissionRate: number;
+  hotelName: string;
   cash: number;
   ownerValuation: number;
   quarterlyNetProfit: number;
@@ -646,6 +647,7 @@ export interface FinalReportData {
 export interface HallOfFameRecord {
   id: string;
   dateISO: string;
+  hotelName?: string;
   scenarioId?: ScenarioId;
   personaId?: PersonaId;
   difficulty?: Difficulty;

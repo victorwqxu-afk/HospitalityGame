@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <title>RevPAR Tycoon · 手机竖屏版</title>
+    <title>酒店大亨</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -18,11 +18,67 @@
     />
     <meta
       name="description"
-      content="RevPAR Tycoon 手机竖屏版：随时随地单手操作，4 套精品酒店剧本、4 位店长人设与无尽通胀模式。"
+      content="酒店大亨手机竖屏版：随时随地单手操作，4 套精品酒店剧本、4 位店长人设与无尽通胀模式。"
     />
+    <script>
+      (function () {
+        function clearGameStorage() {
+          try {
+            if (!window.localStorage) return;
+            var toRemove = [];
+            for (var i = 0; i < window.localStorage.length; i++) {
+              var k = window.localStorage.key(i);
+              if (k && k.indexOf('revpar_tycoon_') === 0) toRemove.push(k);
+            }
+            for (var j = 0; j < toRemove.length; j++) {
+              window.localStorage.removeItem(toRemove[j]);
+            }
+          } catch (e) {}
+        }
+        function showBootError(msg) {
+          if (window.__REVPAR_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          var text = String(msg || '未知初始化错误').slice(0, 260);
+          root.innerHTML =
+            '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f5f5f7;color:#1d1d1f;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;box-sizing:border-box;">' +
+            '<div style="width:100%;max-width:400px;background:#fff;border-radius:20px;padding:22px;box-shadow:0 8px 32px rgba(0,0,0,.1);box-sizing:border-box;">' +
+            '<div style="font-size:18px;font-weight:700;margin-bottom:8px;">酒店大亨 · 启动异常</div>' +
+            '<div style="font-size:13px;color:#6e6e73;line-height:1.5;margin-bottom:12px;">页面初始化失败，请点击下方按钮清除缓存并重试。</div>' +
+            '<pre id="boot-err-msg" style="margin:0 0 14px;padding:10px;border-radius:10px;background:#f5f5f7;color:#ff3b30;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow:auto;"></pre>' +
+            '<button id="boot-reset-btn" type="button" style="width:100%;min-height:44px;border:0;border-radius:999px;background:#0071e3;color:#fff;font-size:14px;font-weight:600;cursor:pointer;">清除缓存并重试</button>' +
+            '</div></div>';
+          var pre = document.getElementById('boot-err-msg');
+          if (pre) pre.textContent = text;
+          var btn = document.getElementById('boot-reset-btn');
+          if (btn) {
+            btn.onclick = function () {
+              clearGameStorage();
+              try { window.location.reload(); } catch (e) {}
+            };
+          }
+        }
+        window.__REVPAR_SHOW_BOOT_ERROR__ = showBootError;
+        window.addEventListener('error', function (ev) {
+          if (window.__REVPAR_MOUNTED__) return;
+          var detail = (ev && ev.message) || (ev && ev.error && ev.error.message) || 'Script load error';
+          showBootError(detail);
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__REVPAR_MOUNTED__) return;
+          var reason = ev && ev.reason;
+          var detail = (reason && reason.message) ? reason.message : String(reason || 'Promise rejection');
+          showBootError(detail);
+        });
+      })();
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f5f7;color:#1d1d1f;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:15px;font-weight:600;">
+        酒店大亨 · 加载中…
+      </div>
+    </div>
     <script type="module" src="/src/mobile.tsx"></script>
   </body>
 </html>

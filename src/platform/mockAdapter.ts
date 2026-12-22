@@ -24,6 +24,7 @@ import {
   INITIAL_FACILITY_CONDITION,
   MAX_ADR,
 } from '../engine/constants';
+import { sanitizeHotelName } from '../engine/gameReducer';
 import { DEFAULT_MEMBER_APP_STATE, computeInitialPendingMembers } from '../engine/memberAppSystem';
 import { OTA_WEIGHT_CONFIG } from '../engine/otaWeightSystem';
 import type {
@@ -556,6 +557,7 @@ export function sanitizeSavedRun(raw: unknown): GameState | null {
     personaId,
     difficulty,
     phase,
+    hotelName: sanitizeHotelName(typeof parsed.hotelName === 'string' ? parsed.hotelName : undefined),
     quarter,
     isEndless: Boolean(parsed.isEndless || (parsed.day as number) > 30),
     inflationMultiplier:
@@ -942,6 +944,18 @@ export function createMockWebAdapter(requestMockAd?: MockAdRequester): PlatformB
     clearRun: clearLocalRun,
     saveBestRecord: saveLocalRecord,
     loadBestRecords: loadLocalRecords,
+
+    canOpenLeaderboard: () => false,
+    canOpenAchievements: () => false,
+    canUseCloudSave: () => false,
+    async loadCloudSnapshot() {
+      return null;
+    },
+    async saveCloudSnapshot() {
+      return false;
+    },
+    unlockAchievement: () => false,
+    openAchievements: () => false,
 
     async submitLeaderboardScore(): Promise<boolean> {
       return false;

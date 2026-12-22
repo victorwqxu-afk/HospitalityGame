@@ -1,4 +1,5 @@
 import { SCENARIOS, SCENARIO_LIST, type ScenarioId } from '../data/scenarios';
+import { DEFAULT_HOTEL_NAME, sanitizeHotelName } from '../engine/gameReducer';
 import type { FinalGrade, FinalReportData, GameState, HallOfFameRecord } from '../engine/types';
 import type { Language } from '../i18n';
 import { createStore } from './createStore';
@@ -14,8 +15,20 @@ export interface EndlessRecord {
   dateISO: string;
 }
 
+export interface PersistedMetaSnapshot {
+  language: Language;
+  customHotelName: string;
+  unlockedScenarioIds: ScenarioId[];
+  unlockAllTestMode: boolean;
+  highestGrade: FinalGrade | null;
+  unlockedTitles: string[];
+  endlessRecords: Partial<Record<ScenarioId, EndlessRecord>>;
+  hallOfFame: HallOfFameRecord[];
+}
+
 export interface MetaState {
   language: Language;
+  customHotelName: string;
   unlockedScenarioIds: ScenarioId[];
   unlockAllTestMode: boolean;
   highestGrade: FinalGrade | null;
@@ -25,10 +38,13 @@ export interface MetaState {
 
   setLanguage: (lang: Language) => void;
   toggleLanguage: () => void;
+  setCustomHotelName: (name: string) => void;
   toggleUnlockAllTestMode: () => void;
   setUnlockAllTestMode: (enabled: boolean) => void;
   isScenarioUnlocked: (id: ScenarioId) => boolean;
   unlockEndlessTitles: (titles: string[]) => void;
+  mergeCloudMeta: (cloud: Partial<PersistedMetaSnapshot>) => boolean;
+  exportSnapshot: () => PersistedMetaSnapshot;
   recordRunOutcome: (
     report: FinalReportData,
     state: GameState,
@@ -48,19 +64,10 @@ const GRADE_RANK: Record<FinalGrade, number> = {
 
 const VALID_SCENARIO_IDS = new Set<ScenarioId>(SCENARIO_LIST.map((s) => s.id));
 
-interface PersistedMetaSnapshot {
-  language: Language;
-  unlockedScenarioIds: ScenarioId[];
-  unlockAllTestMode: boolean;
-  highestGrade: FinalGrade | null;
-  unlockedTitles: string[];
-  endlessRecords: Partial<Record<ScenarioId, EndlessRecord>>;
-  hallOfFame: HallOfFameRecord[];
-}
-
 function defaultMetaSnapshot(): PersistedMetaSnapshot {
   return {
     language: 'zh',
+    customHotelName: DEFAULT_HOTEL_NAME,
     unlockedScenarioIds: ['old_town'],
     unlockAllTestMode: false,
     highestGrade: null,
@@ -86,6 +93,7 @@ function loadMetaSnapshot(): PersistedMetaSnapshot {
 
     const snapshot: PersistedMetaSnapshot = {
       language: parsed.language === 'en' ? 'en' : 'zh',
+      customHotelName: sanitizeHotelName(parsed.customHotelName),
       unlockedScenarioIds: Array.from(new Set(unlocked)),
       unlockAllTestMode: Boolean(parsed.unlockAllTestMode),
       highestGrade:
@@ -113,6 +121,7 @@ function saveMetaSnapshot(state: MetaState): void {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const payload: PersistedMetaSnapshot = {
       language: state.language,
+      customHotelName: state.customHotelName,
       unlockedScenarioIds: state.unlockedScenarioIds,
       unlockAllTestMode: state.unlockAllTestMode,
       highestGrade: state.highestGrade,
@@ -156,6 +165,11 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
       }));
     },
 
+    setCustomHotelName: (name) => {
+      const sanitized = sanitizeHotelName(name);
+      updateAndPersist(() => ({ customHotelName: sanitized }));
+    },
+
     toggleUnlockAllTestMode: () => {
       updateAndPersist((prev) => ({
         unlockAllTestMode: !prev.unlockAllTestMode,
@@ -185,6 +199,130 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
         }
         return changed ? { unlockedTitles: Array.from(titleSet) } : {};
       });
+    },
+
+    exportSnapshot: () => {
+      const s = get();
+      return {
+        language: s.language,
+        customHotelName: s.customHotelName,
+        unlockedScenarioIds: [...s.unlockedScenarioIds],
+        unlockAllTestMode: s.unlockAllTestMode,
+        highestGrade: s.highestGrade,
+        unlockedTitles: [...s.unlockedTitles],
+        endlessRecords: { ...s.endlessRecords },
+        hallOfFame: [...s.hallOfFame],
+      };
+    },
+
+    mergeCloudMeta: (cloud) => {
+      if (!cloud || typeof cloud !== 'object') return false;
+      let changed = false;
+      updateAndPersist((prev) => {
+        const unlockedSet = new Set<ScenarioId>(prev.unlockedScenarioIds);
+        if (Array.isArray(cloud.unlockedScenarioIds)) {
+          for (const id of cloud.unlockedScenarioIds) {
+            if (VALID_SCENARIO_IDS.has(id) && !unlockedSet.has(id)) {
+              unlockedSet.add(id);
+              changed = true;
+            }
+          }
+        }
+
+        const titleSet = new Set<string>(prev.unlockedTitles);
+        if (Array.isArray(cloud.unlockedTitles)) {
+          for (const t of cloud.unlockedTitles) {
+            if (typeof t === 'string' && t && !titleSet.has(t)) {
+              titleSet.add(t);
+              changed = true;
+            }
+          }
+        }
+
+        let nextGrade = prev.highestGrade;
+        if (cloud.highestGrade && cloud.highestGrade in GRADE_RANK) {
+          const picked = pickHigherGrade(prev.highestGrade, cloud.highestGrade);
+          if (picked !== prev.highestGrade) {
+            nextGrade = picked;
+            changed = true;
+          }
+        }
+
+        const nextEndless = { ...prev.endlessRecords };
+        if (cloud.endlessRecords && typeof cloud.endlessRecords === 'object') {
+          for (const key of Object.keys(cloud.endlessRecords) as ScenarioId[]) {
+            if (!VALID_SCENARIO_IDS.has(key)) continue;
+            const cRec = cloud.endlessRecords[key];
+            if (!cRec || typeof cRec !== 'object') continue;
+            const lRec = nextEndless[key];
+            const maxDays = Math.max(lRec?.maxDays ?? 0, cRec.maxDays ?? 0);
+            const maxNetWorth = Math.max(lRec?.maxNetWorth ?? 0, cRec.maxNetWorth ?? 0);
+            const maxOwnerValuation = Math.max(
+              lRec?.maxOwnerValuation ?? 0,
+              cRec.maxOwnerValuation ?? 0,
+            );
+            const bestQuarter = Math.max(lRec?.bestQuarter ?? 1, cRec.bestQuarter ?? 1);
+            if (
+              !lRec ||
+              maxDays > lRec.maxDays ||
+              maxNetWorth > lRec.maxNetWorth ||
+              maxOwnerValuation > (lRec.maxOwnerValuation ?? 0) ||
+              bestQuarter > lRec.bestQuarter
+            ) {
+              nextEndless[key] = {
+                maxDays,
+                maxNetWorth,
+                maxOwnerValuation,
+                bestQuarter,
+                dateISO: cRec.dateISO || lRec?.dateISO || new Date().toISOString(),
+              };
+              changed = true;
+            }
+          }
+        }
+
+        const hallMap = new Map<string, HallOfFameRecord>();
+        for (const r of prev.hallOfFame) {
+          if (r && r.id) hallMap.set(r.id, r);
+        }
+        if (Array.isArray(cloud.hallOfFame)) {
+          for (const r of cloud.hallOfFame) {
+            if (!r || typeof r.id !== 'string') continue;
+            const existing = hallMap.get(r.id);
+            if (!existing || r.score > existing.score) {
+              hallMap.set(r.id, r);
+              changed = true;
+            }
+          }
+        }
+        const hallOfFame = Array.from(hallMap.values())
+          .sort((a, b) => b.daysSurvived - a.daysSurvived || b.score - a.score)
+          .slice(0, 8);
+
+        let customHotelName = prev.customHotelName;
+        if (
+          prev.customHotelName === DEFAULT_HOTEL_NAME &&
+          typeof cloud.customHotelName === 'string' &&
+          cloud.customHotelName.trim()
+        ) {
+          const candidate = sanitizeHotelName(cloud.customHotelName);
+          if (candidate !== prev.customHotelName) {
+            customHotelName = candidate;
+            changed = true;
+          }
+        }
+
+        if (!changed) return {};
+        return {
+          customHotelName,
+          unlockedScenarioIds: Array.from(unlockedSet),
+          highestGrade: nextGrade,
+          unlockedTitles: Array.from(titleSet),
+          endlessRecords: nextEndless,
+          hallOfFame,
+        };
+      });
+      return changed;
     },
 
     recordRunOutcome: (report, state, achievementTitles = []) => {
@@ -228,16 +366,18 @@ export const useMetaStore = createStore<MetaState>((set, get) => {
         }
 
         const runId = `${state.seed}_${state.scenarioId}_${report.daysSurvived}_${report.grade}`;
+        const displayName = state.hotelName || SCENARIOS[state.scenarioId].name.zh;
         const newHallEntry: HallOfFameRecord = {
           id: runId,
           dateISO: new Date().toISOString(),
+          hotelName: state.hotelName,
           scenarioId: state.scenarioId,
           personaId: state.personaId,
           difficulty: state.difficulty,
           isEndless: state.isEndless,
           quarter: state.quarter,
           grade: report.grade,
-          title: `${SCENARIOS[state.scenarioId].name.zh} · ${report.title}`,
+          title: `${displayName} · ${report.title}`,
           daysSurvived: report.daysSurvived,
           endingCash: report.endingCash,
           ownerValuation: report.ownerValuation,

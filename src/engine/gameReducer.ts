@@ -124,10 +124,22 @@ import type {
 } from './types';
 import { MARKETING_ACTIONS, UPGRADES } from './upgrades';
 
+export const DEFAULT_HOTEL_NAME = '栖梧公馆';
+
+export function sanitizeHotelName(raw?: string): string {
+  if (typeof raw !== 'string') return DEFAULT_HOTEL_NAME;
+  const cleaned = raw
+    .replace(/[「」\u0000-\u001F\u007F]/g, '')
+    .trim();
+  const sliced = Array.from(cleaned).slice(0, 12).join('').trim();
+  return sliced || DEFAULT_HOTEL_NAME;
+}
+
 export interface StartGameOptions {
   scenarioId?: ScenarioId;
   personaId?: PersonaId;
   difficulty?: Difficulty;
+  hotelName?: string;
 }
 
 export type GameAction =
@@ -137,6 +149,7 @@ export type GameAction =
       scenarioId?: ScenarioId;
       personaId?: PersonaId;
       difficulty?: Difficulty;
+      hotelName?: string;
     }
   | { type: 'LOAD_SAVED_GAME'; state: GameState }
   | { type: 'UNLOCK_FORECAST_RADAR' }
@@ -302,6 +315,7 @@ export function createInitialGameState(
     baseFcPerDay: scenario.dailyFixedCost,
     baseBillDayAmount: scenario.billDayAmount,
     baseOtaCommissionRate,
+    hotelName: sanitizeHotelName(opts.hotelName),
     cash: startingCash,
     ownerValuation: 0,
     quarterlyNetProfit: 0,
@@ -1322,6 +1336,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         scenarioId: action.scenarioId,
         personaId: action.personaId,
         difficulty: action.difficulty,
+        hotelName: action.hotelName,
       });
     }
 

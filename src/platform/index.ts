@@ -11,12 +11,17 @@ export type {
 } from './types';
 
 export function isTapTapMiniGameRuntime(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.tap !== 'undefined' &&
-    (typeof window.tap.login === 'function' ||
-      typeof window.tap.createRewardedVideoAd === 'function')
-  );
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.tap !== 'undefined' &&
+      window.tap !== null &&
+      (typeof window.tap.login === 'function' ||
+        typeof window.tap.createRewardedVideoAd === 'function')
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function getPlatformBridge(requestMockAd?: MockAdRequester): PlatformBridge {

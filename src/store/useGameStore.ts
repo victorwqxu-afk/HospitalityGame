@@ -30,6 +30,7 @@ export interface GameStoreState {
     scenarioId: ScenarioId;
     personaId: PersonaId;
     difficulty: Difficulty;
+    hotelName?: string;
     seed?: number;
   }) => void;
   loadSavedGame: (saved: GameState) => void;
@@ -89,12 +90,13 @@ export const useGameStore = createStore<GameStoreState>((set) => ({
     });
   },
 
-  startNewGame: ({ scenarioId, personaId, difficulty, seed }) => {
+  startNewGame: ({ scenarioId, personaId, difficulty, hotelName, seed }) => {
     clearLocalRun();
     const next = createInitialGameState(seed ?? (Date.now() & 0x7fffffff), {
       scenarioId,
       personaId,
       difficulty,
+      hotelName,
     });
     saveLocalRun(next);
     set({ state: next });

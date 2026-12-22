@@ -78,7 +78,7 @@ export function QuickGuideModal({ personaId, onClose }: QuickGuideModalProps) {
         </div>
 
         <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 900, color: 'var(--text-primary)' }}>
-          {lang === 'en' ? 'RevPAR Tycoon · 3 Core Rules' : '栖梧公馆 · 核心经营三原则'}
+          {lang === 'en' ? 'Hotel Tycoon · 3 Core Rules' : '酒店大亨 · 核心经营三原则'}
         </h3>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

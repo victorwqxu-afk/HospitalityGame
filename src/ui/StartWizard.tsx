@@ -10,25 +10,34 @@ interface StartWizardProps {
   layoutMode?: 'desktop' | 'mobile';
   savedRun: GameState | null;
   isTapTap: boolean;
+  showLeaderboard: boolean;
+  showAchievements: boolean;
   onLaunch: (opts: {
     scenarioId: ScenarioId;
     personaId: PersonaId;
     difficulty: Difficulty;
+    hotelName?: string;
   }) => void;
   onContinueRun: () => void;
   onOpenLeaderboard: () => void;
+  onOpenAchievements: () => void;
 }
 
 export function StartWizard({
   layoutMode = 'desktop',
   savedRun,
   isTapTap,
+  showLeaderboard,
+  showAchievements,
   onLaunch,
   onContinueRun,
   onOpenLeaderboard,
+  onOpenAchievements,
 }: StartWizardProps) {
   const lang = useMetaStore((s) => s.language);
   const toggleLanguage = useMetaStore((s) => s.toggleLanguage);
+  const customHotelName = useMetaStore((s) => s.customHotelName);
+  const setCustomHotelName = useMetaStore((s) => s.setCustomHotelName);
   const unlockedScenarioIds = useMetaStore((s) => s.unlockedScenarioIds);
   const unlockAllTestMode = useMetaStore((s) => s.unlockAllTestMode);
   const toggleUnlockAllTestMode = useMetaStore((s) => s.toggleUnlockAllTestMode);
@@ -41,6 +50,7 @@ export function StartWizard({
   const [scenarioId, setScenarioId] = useState<ScenarioId>('old_town');
   const [personaId, setPersonaId] = useState<PersonaId>('auditor');
   const [difficulty, setDifficulty] = useState<Difficulty>('standard');
+  const [hotelName, setHotelName] = useState<string>(customHotelName);
 
   const isUnlocked = (id: ScenarioId) =>
     unlockAllTestMode || unlockedScenarioIds.includes(id);
@@ -287,8 +297,40 @@ export function StartWizard({
 
             <div className="glass-card lime-edge wizard-build-summary">
               <div className="kicker">{lang === 'en' ? 'Selected Build' : '当前开业配置'}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0 8px' }}>
+                <label
+                  htmlFor="hotel-name-input"
+                  style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-primary)', whiteSpace: 'nowrap' }}
+                >
+                  {pickText(UI_TEXT.hotelNameLabel, lang)}
+                </label>
+                <input
+                  id="hotel-name-input"
+                  type="text"
+                  maxLength={12}
+                  value={hotelName}
+                  onChange={(e) => setHotelName(e.target.value.replace(/[「」]/g, '').slice(0, 12))}
+                  placeholder={pickText(UI_TEXT.hotelNamePlaceholder, lang)}
+                  style={{
+                    flex: '1 1 160px',
+                    minWidth: '140px',
+                    maxWidth: '240px',
+                    height: '32px',
+                    padding: '0 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    background: '#ffffff',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    color: 'var(--text-primary)',
+                    outline: 'none',
+                  }}
+                />
+              </div>
               <div className="wizard-summary-pills">
-                <span className="pill lime">🏨 {pickText(selectedScenario.name, lang)} ({selectedScenario.totalRooms}{pickText(UI_TEXT.roomsUnit, lang)})</span>
+                <span className="pill lime">
+                  🏨 {(hotelName.trim() || '栖梧公馆')} · {pickText(selectedScenario.name, lang)} ({selectedScenario.totalRooms}{pickText(UI_TEXT.roomsUnit, lang)})
+                </span>
                 <span className="pill cyan">{selectedPersona.icon} {pickText(selectedPersona.name, lang)}</span>
                 <span className="pill amber">{selectedDiff.icon} {pickText(selectedDiff.labelI18n, lang)}</span>
               </div>
@@ -299,7 +341,7 @@ export function StartWizard({
 
       {/* Footer Nav */}
       <footer className="wizard-footer">
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {step > 1 && (
             <button
               id="wizard-prev-btn"
@@ -310,7 +352,7 @@ export function StartWizard({
               {pickText(UI_TEXT.prevStep, lang)}
             </button>
           )}
-          {isTapTap && (
+          {showLeaderboard && (
             <button
               id="title-leaderboard-btn"
               type="button"
@@ -318,6 +360,16 @@ export function StartWizard({
               onClick={onOpenLeaderboard}
             >
               {lang === 'en' ? 'TapTap Leaderboard' : 'TapTap 排行榜'}
+            </button>
+          )}
+          {showAchievements && (
+            <button
+              id="title-achievements-btn"
+              type="button"
+              className="btn-ghost"
+              onClick={onOpenAchievements}
+            >
+              {pickText(UI_TEXT.tapAchievementsBtn, lang)}
             </button>
           )}
         </div>
@@ -338,7 +390,10 @@ export function StartWizard({
               id="start-new-game-btn"
               type="button"
               className="btn-lime"
-              onClick={() => onLaunch({ scenarioId, personaId, difficulty })}
+              onClick={() => {
+                setCustomHotelName(hotelName);
+                onLaunch({ scenarioId, personaId, difficulty, hotelName });
+              }}
             >
               {pickText(UI_TEXT.launchHotel, lang)}
             </button>

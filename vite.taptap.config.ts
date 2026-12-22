@@ -48,6 +48,7 @@ export default defineConfig({
     assetsDir: 'assets',
     sourcemap: false,
     target: 'es2018',
+    cssTarget: 'chrome80',
     cssCodeSplit: false,
     modulePreload: false,
     rollupOptions: {

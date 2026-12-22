@@ -200,7 +200,7 @@ describe('TapTap H5 platform adapter', () => {
     expect(await configured.submitLeaderboardScore(8842.6, 485)).toBe(true);
     expect(submitScoresSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        scores: [{ leaderboardId: 'revpar_30d_score', score: 8843 }],
+        scores: [{ leaderboardId: 'revpar_30d_score', score: 8842 }],
         callback: expect.objectContaining({
           onSuccess: expect.any(Function),
           onFailure: expect.any(Function),
@@ -212,6 +212,7 @@ describe('TapTap H5 platform adapter', () => {
     expect(openLeaderboardSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         leaderboardId: 'revpar_30d_score',
+        collection: 'public',
         callback: expect.objectContaining({
           onSuccess: expect.any(Function),
           onFailure: expect.any(Function),
@@ -271,5 +272,95 @@ describe('TapTap H5 platform adapter', () => {
       topPx: 44,
       rightPx: 108,
     });
+  });
+
+  it('checks each TapTap service capability independently without throwing', () => {
+    setMockWindow({ innerWidth: 390, innerHeight: 844, tap: {} });
+    const adapter = createTapTapAdapter({ leaderboardId: 'lb_1' });
+    expect(adapter.canOpenLeaderboard()).toBe(false);
+    expect(adapter.canOpenAchievements()).toBe(false);
+    expect(adapter.canUseCloudSave()).toBe(false);
+    expect(adapter.openAchievements()).toBe(false);
+    expect(adapter.unlockAchievement('survive_month')).toBe(false);
+  });
+
+  it('cloud save enforces empty-list non-overwrite, 60s throttle, and single-flight lock', async () => {
+    const createArchiveSpy = vi.fn((opts) => {
+      opts.success?.({ uuid: 'uuid_1', fileId: 'file_1' });
+    });
+    const updateArchiveSpy = vi.fn((opts) => {
+      opts.success?.({ uuid: 'uuid_1', fileId: 'file_2' });
+    });
+    const deferredList: { resolve?: (res: { saves: [] }) => void } = {};
+    const getArchiveListSpy = vi.fn((opts: { success?: (res: { saves: [] }) => void }) => {
+      deferredList.resolve = opts.success;
+    });
+
+    setMockWindow({
+      innerWidth: 390,
+      innerHeight: 844,
+      tap: {
+        env: { USER_DATA_PATH: 'tapfile://usr' },
+        getFileSystemManager: () => ({
+          readFile: ({ success }) => success?.({ data: '{}' }),
+          writeFile: ({ success }) => success?.(),
+        }),
+        getCloudSaveManager: () => ({
+          getArchiveList: getArchiveListSpy,
+          getArchiveData: vi.fn(),
+          createArchive: createArchiveSpy,
+          updateArchive: updateArchiveSpy,
+        }),
+      },
+    });
+
+    const adapter = createTapTapAdapter();
+    expect(adapter.canUseCloudSave()).toBe(true);
+
+    // Single-flight lock on concurrent loadCloudSnapshot
+    const p1 = adapter.loadCloudSnapshot();
+    const p2 = adapter.loadCloudSnapshot();
+    expect(getArchiveListSpy).toHaveBeenCalledTimes(1);
+    expect(await p2).toBeNull();
+    // Empty archive list returns null (never overwrites local progress)
+    deferredList.resolve?.({ saves: [] });
+    expect(await p1).toBeNull();
+
+    // First upload succeeds using archiveMetaData + ASCII name
+    const payload = { version: 1 as const, updatedAt: Date.now(), activeRun: null, meta: {} };
+    expect(await adapter.saveCloudSnapshot(payload, 'Hotel D5', 42)).toBe(true);
+    expect(createArchiveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        archiveMetaData: expect.objectContaining({
+          name: 'main_save',
+          summary: 'Hotel D5',
+          playtime: 42,
+        }),
+        archiveFilePath: 'tapfile://usr/save.json',
+      }),
+    );
+
+    // Second immediate upload is throttled (>= 60s)
+    expect(await adapter.saveCloudSnapshot(payload, 'Hotel D6', 45)).toBe(false);
+    expect(updateArchiveSpy).not.toHaveBeenCalled();
+  });
+
+  it('sanitizeHotelName and sanitizeSavedRun preserve custom names and default legacy saves', async () => {
+    const { DEFAULT_HOTEL_NAME, createInitialGameState, sanitizeHotelName } = await import(
+      '../../engine/gameReducer'
+    );
+    const { sanitizeSavedRun } = await import('../mockAdapter');
+
+    expect(sanitizeHotelName('「星澜大酒店」')).toBe('星澜大酒店');
+    expect(sanitizeHotelName('   ')).toBe(DEFAULT_HOTEL_NAME);
+    expect(sanitizeHotelName('一二三四五六七八九十甲乙丙丁')).toBe('一二三四五六七八九十甲乙');
+
+    const customRun = createInitialGameState(1234, { hotelName: '「云海行馆」' });
+    expect(customRun.hotelName).toBe('云海行馆');
+    expect(sanitizeSavedRun(customRun)?.hotelName).toBe('云海行馆');
+
+    const legacy = { ...customRun } as Record<string, unknown>;
+    delete legacy.hotelName;
+    expect(sanitizeSavedRun(legacy)?.hotelName).toBe(DEFAULT_HOTEL_NAME);
   });
 });

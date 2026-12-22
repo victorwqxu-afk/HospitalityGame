@@ -7,7 +7,7 @@ export function pickText(text: LocalizedText, lang: Language): string {
 }
 
 export const UI_TEXT = {
-  appTitle: { zh: '栖梧公馆', en: 'RevPAR Tycoon' },
+  appTitle: { zh: '酒店大亨', en: 'Hotel Tycoon' },
   appSubtitle: { zh: '精品酒店经营模拟', en: 'Boutique Hotel Sim' },
   langSwitch: { zh: 'EN', en: '中文' },
 
@@ -181,4 +181,8 @@ export const UI_TEXT = {
   continueAutoOperateBtn: { zh: '继续托管营业 →', en: 'Continue Auto-Operate →' },
   pauseAutoOperateBtn: { zh: '暂停托管 · 调整策略', en: 'Pause · Adjust Strategy' },
   pomecBreakdownBtn: { zh: '资产拆解', en: 'Breakdown' },
+  hotelNameLabel: { zh: '自定义酒店名称', en: 'Custom Hotel Name' },
+  hotelNamePlaceholder: { zh: '栖梧公馆', en: 'Qiwu Mansion' },
+  tapAchievementsBtn: { zh: 'TapTap 成就', en: 'Achievements' },
+  tapCloudSavedToast: { zh: '☁️ 云端进度已同步', en: '☁️ Cloud save synced' },
 } as const;

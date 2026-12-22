@@ -18,10 +18,16 @@ interface EventPhaseProps {
   lastAutoSkipSummary?: AutoSkipSummary | null;
   boardFireReason?: BoardFireReason | null;
   cash?: number;
+  hotelName?: string;
   onSelectChoice: (choice: EventChoice) => void;
   onProceedToAudit: () => void;
   onContinueAutoOperate?: () => void;
   onPauseAutoOperate?: () => void;
+}
+
+function applyHotelName(text: string, hotelName?: string): string {
+  if (!hotelName || hotelName === '栖梧公馆') return text;
+  return text.replaceAll('栖梧公馆', hotelName);
 }
 
 const CATEGORY_BADGES = {
@@ -41,6 +47,7 @@ export function EventPhase({
   lastAutoSkipSummary = null,
   boardFireReason = null,
   cash = 0,
+  hotelName,
   onSelectChoice,
   onProceedToAudit,
   onContinueAutoOperate,
@@ -54,8 +61,14 @@ export function EventPhase({
     ? `🏆 ${pickText(event.categoryBadgeI18n!, lang)}`
     : pickText(cat.label, lang);
   const cardClass = isEndlessExam ? 'gold-exam-edge' : cat.cardClass;
-  const eventTitle = event.titleI18n ? pickText(event.titleI18n, lang) : event.title;
-  const eventStory = event.storyI18n ? pickText(event.storyI18n, lang) : event.story;
+  const eventTitle = applyHotelName(
+    event.titleI18n ? pickText(event.titleI18n, lang) : event.title,
+    hotelName,
+  );
+  const eventStory = applyHotelName(
+    event.storyI18n ? pickText(event.storyI18n, lang) : event.story,
+    hotelName,
+  );
 
   const autoSkipBanner =
     lastAutoSkipSummary && lastAutoSkipSummary.daysSkipped > 0 ? (
@@ -81,9 +94,10 @@ export function EventPhase({
     ) : null;
 
   if (mode === 'event_result' && resolution) {
-    const outText = resolution.outcomeTextI18n
-      ? pickText(resolution.outcomeTextI18n, lang)
-      : resolution.outcomeText;
+    const outText = applyHotelName(
+      resolution.outcomeTextI18n ? pickText(resolution.outcomeTextI18n, lang) : resolution.outcomeText,
+      hotelName,
+    );
     const choiceText = resolution.choiceLabelI18n
       ? pickText(resolution.choiceLabelI18n, lang)
       : resolution.choiceLabel;
